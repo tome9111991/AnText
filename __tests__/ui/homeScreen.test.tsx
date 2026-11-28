@@ -80,9 +80,9 @@ it('shows an error when the picker fails', async () => {
     await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Error', 'Could not open the file. Please try another one.'));
 });
 
-it('"New file" opens an empty editor', async () => {
+it('"New File" below "Open File" opens an empty editor', async () => {
     await render(<HomeScreen />);
-    await fireEvent.press(screen.getByLabelText('New file'));
+    await fireEvent.press(screen.getByLabelText('New File'));
     expect(mockRouter.push).toHaveBeenCalledWith({
         pathname: '/editor',
         params: { uri: 'new', name: 'Untitled.txt', mimeType: 'text/plain' },

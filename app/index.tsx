@@ -150,17 +150,20 @@ export default function HomeScreen() {
                         </>
                     )}
                 </TouchableOpacity>
+
+                <TouchableOpacity
+                    style={styles.newButton}
+                    activeOpacity={0.8}
+                    onPress={handleCreateNewFile}
+                    accessibilityRole="button"
+                    accessibilityLabel="New File"
+                    disabled={loading}
+                >
+                    <Ionicons name="add" size={24} color={COLORS.primary} style={styles.btnIcon} />
+                    <Text style={styles.newButtonText}>New File</Text>
+                </TouchableOpacity>
             </Animated.View>
 
-            <TouchableOpacity
-                style={styles.fab}
-                activeOpacity={0.8}
-                onPress={handleCreateNewFile}
-                accessibilityRole="button"
-                accessibilityLabel="New file"
-            >
-                <Ionicons name="add" size={32} color={COLORS.background} />
-            </TouchableOpacity>
         </View>
     );
 }
@@ -241,20 +244,22 @@ const styles = StyleSheet.create({
         fontWeight: 'bold',
         fontFamily: FONTS.bold,
     },
-    fab: {
-        position: 'absolute',
-        bottom: 40,
-        right: 30,
-        width: 60,
-        height: 60,
+    newButton: {
+        flexDirection: 'row',
+        marginTop: SIZES.medium,
+        paddingVertical: SIZES.extraLarge - 2,
+        paddingHorizontal: 40,
         borderRadius: 30,
-        backgroundColor: COLORS.primary,
-        justifyContent: 'center',
+        borderWidth: 2,
+        borderColor: COLORS.primary,
         alignItems: 'center',
-        shadowColor: COLORS.primary,
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.3,
-        shadowRadius: 8,
-        elevation: 8,
-    }
+        minWidth: 200,
+        justifyContent: 'center',
+    },
+    newButtonText: {
+        color: COLORS.primary,
+        fontSize: 18,
+        fontWeight: 'bold',
+        fontFamily: FONTS.bold,
+    },
 });
