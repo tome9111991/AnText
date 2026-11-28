@@ -1,26 +1,61 @@
 import * as DocumentPicker from 'expo-document-picker';
-import * as FileSystem from 'expo-file-system/legacy';
+import { Directory, File } from 'expo-file-system';
 
 import {
     getPendingFile, loadFileContentStr, pickFileAndRead, readFileFromUri, saveFileContent, saveNewFileContent,
 } from '../src/storage';
 
-jest.mock('expo-file-system/legacy', () => ({
-    readAsStringAsync: jest.fn(),
-    writeAsStringAsync: jest.fn(),
-    StorageAccessFramework: {
-        requestDirectoryPermissionsAsync: jest.fn(),
-        createFileAsync: jest.fn(),
-    },
+// A fake file system: file contents by URI, plus the URIs the app has no write access to.
+let files: Record<string, string>;
+let readOnly: Set<string>;
+let openModes: string[];
+
+jest.mock('expo-file-system', () => ({
+    FileMode: { ReadOnly: 'r', WriteOnly: 'w', Append: 'wa', Truncate: 'wt', ReadWrite: 'rw' },
+    File: jest.fn(),
+    Directory: { pickDirectoryAsync: jest.fn() },
 }));
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }));
 
-const fs = FileSystem as jest.Mocked<typeof FileSystem>;
-const saf = FileSystem.StorageAccessFramework as jest.Mocked<typeof FileSystem.StorageAccessFramework>;
+const MockFile = File as unknown as jest.Mock;
+const pickDirectory = Directory.pickDirectoryAsync as jest.Mock;
 const picker = DocumentPicker as jest.Mocked<typeof DocumentPicker>;
+
+function fakeFile(uri: string) {
+    return {
+        uri,
+        text: async () => {
+            if (!(uri in files)) throw new Error(`Unable to open input stream for URI: ${uri}`);
+            return files[uri];
+        },
+        open: (mode: string) => {
+            openModes.push(mode);
+            if (readOnly.has(uri)) throw new Error('SecurityException: no write permission');
+            if (mode === 'wt') files[uri] = '';
+            return {
+                writeBytes: async (bytes: Uint8Array) => { files[uri] += new TextDecoder().decode(bytes); },
+                close: jest.fn(),
+            };
+        },
+    };
+}
+
+function pickFolder(dirUri: string) {
+    const createFile = jest.fn((name: string) => {
+        const uri = `${dirUri}/${name}`;
+        files[uri] = '';
+        return fakeFile(uri);
+    });
+    pickDirectory.mockResolvedValue({ uri: dirUri, createFile });
+    return createFile;
+}
 
 beforeEach(() => {
     jest.resetAllMocks();
+    files = {};
+    readOnly = new Set();
+    openModes = [];
+    MockFile.mockImplementation((uri: string) => fakeFile(uri));
     getPendingFile(); // clear state left over from other tests
     // storage.js logs every failure; keep the test output readable.
     jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -32,26 +67,24 @@ describe('loadFileContentStr', () => {
     it('returns an empty string for new files', async () => {
         await expect(loadFileContentStr('new')).resolves.toBe('');
         await expect(loadFileContentStr('')).resolves.toBe('');
-        expect(fs.readAsStringAsync).not.toHaveBeenCalled();
+        expect(MockFile).not.toHaveBeenCalled();
     });
 
     it('reads the URI exactly as given (no decoding)', async () => {
-        const uri = 'content://docs/document/primary%3ADownload%2Fa.txt';
-        fs.readAsStringAsync.mockResolvedValue('hello');
+        const uri = 'content://com.android.externalstorage.documents/document/primary%3ADownload%2Fa.txt';
+        files[uri] = 'hello';
         await expect(loadFileContentStr(uri)).resolves.toBe('hello');
-        expect(fs.readAsStringAsync).toHaveBeenCalledWith(uri, { encoding: 'utf8' });
+        expect(MockFile).toHaveBeenCalledWith(uri);
     });
 
-    it('falls back to fetch when the file system cannot read the URI', async () => {
-        fs.readAsStringAsync.mockRejectedValue(new Error('unsupported'));
-        globalThis.fetch = jest.fn().mockResolvedValue({ ok: true, text: async () => 'from fetch' }) as any;
-        await expect(loadFileContentStr('content://x/a.txt')).resolves.toBe('from fetch');
+    it('reads files from other providers such as Downloads', async () => {
+        const uri = 'content://com.android.providers.downloads.documents/document/1193';
+        files[uri] = 'from Downloads';
+        await expect(loadFileContentStr(uri)).resolves.toBe('from Downloads');
     });
 
-    it('fails instead of showing an error page as file content', async () => {
-        fs.readAsStringAsync.mockRejectedValue(new Error('unsupported'));
-        globalThis.fetch = jest.fn().mockResolvedValue({ ok: false, status: 404, text: async () => 'Not Found' }) as any;
-        await expect(loadFileContentStr('content://x/a.txt')).rejects.toThrow('404');
+    it('fails when the file cannot be read', async () => {
+        await expect(loadFileContentStr('content://x/missing.txt')).rejects.toThrow('Unable to open input stream');
     });
 });
 
@@ -100,39 +133,48 @@ describe('opening files', () => {
 });
 
 describe('saveFileContent', () => {
-    it('writes directly to the original URI when possible', async () => {
-        fs.writeAsStringAsync.mockResolvedValue();
-        await expect(saveFileContent('content://x/a.json', '{}', 'application/json', 'a.json')).resolves.toBe(true);
-        expect(fs.writeAsStringAsync).toHaveBeenCalledWith('content://x/a.json', '{}', { encoding: 'utf8' });
-        expect(saf.requestDirectoryPermissionsAsync).not.toHaveBeenCalled();
+    it('overwrites the original file in truncate mode', async () => {
+        const uri = 'content://com.android.providers.downloads.documents/document/7';
+        files[uri] = 'a much longer old content';
+        await expect(saveFileContent(uri, '{}', 'application/json', 'a.json')).resolves.toBe(true);
+        expect(files[uri]).toBe('{}');
+        expect(openModes).toEqual(['wt']); // plain "w" leaves old bytes behind on some providers
+        expect(pickDirectory).not.toHaveBeenCalled();
+    });
+
+    it('writes UTF-8', async () => {
+        files['content://x/u.txt'] = '';
+        await saveFileContent('content://x/u.txt', 'Grüße 👋');
+        expect(files['content://x/u.txt']).toBe('Grüße 👋');
     });
 
     it('saves a copy with the original name when the direct write fails', async () => {
-        fs.writeAsStringAsync.mockRejectedValueOnce(new Error('EACCES')).mockResolvedValueOnce();
-        saf.requestDirectoryPermissionsAsync.mockResolvedValue({ granted: true, directoryUri: 'content://dir' });
-        saf.createFileAsync.mockResolvedValue('content://dir/a.json');
+        readOnly.add('content://x/a.json');
+        const createFile = pickFolder('content://dir');
 
         await expect(saveFileContent('content://x/a.json', '{}', 'application/json', 'a.json')).resolves.toBe('content://dir/a.json');
-        expect(saf.createFileAsync).toHaveBeenCalledWith('content://dir', 'a.json', 'application/json');
-        expect(fs.writeAsStringAsync).toHaveBeenLastCalledWith('content://dir/a.json', '{}', { encoding: 'utf8' });
+        expect(createFile).toHaveBeenCalledWith('a.json', 'application/json');
+        expect(files['content://dir/a.json']).toBe('{}');
     });
 
     it('fails when the user does not pick a folder', async () => {
-        fs.writeAsStringAsync.mockRejectedValue(new Error('EACCES'));
-        saf.requestDirectoryPermissionsAsync.mockResolvedValue({ granted: false });
+        readOnly.add('content://x/a.txt');
+        pickDirectory.mockRejectedValue(new Error('The file picker was cancelled by the user'));
         await expect(saveFileContent('content://x/a.txt', 'x')).rejects.toThrow('Permission denied');
-        expect(saf.createFileAsync).not.toHaveBeenCalled();
     });
 });
 
 describe('saveNewFileContent', () => {
     it('creates the file in the chosen folder', async () => {
-        saf.requestDirectoryPermissionsAsync.mockResolvedValue({ granted: true, directoryUri: 'content://dir' });
-        saf.createFileAsync.mockResolvedValue('content://dir/Untitled.txt');
-        fs.writeAsStringAsync.mockResolvedValue();
+        const createFile = pickFolder('content://dir');
 
         await expect(saveNewFileContent('text')).resolves.toBe('content://dir/Untitled.txt');
-        expect(saf.createFileAsync).toHaveBeenCalledWith('content://dir', 'Untitled.txt', 'text/plain');
-        expect(fs.writeAsStringAsync).toHaveBeenCalledWith('content://dir/Untitled.txt', 'text', { encoding: 'utf8' });
+        expect(createFile).toHaveBeenCalledWith('Untitled.txt', 'text/plain');
+        expect(files['content://dir/Untitled.txt']).toBe('text');
+    });
+
+    it('fails when the user does not pick a folder', async () => {
+        pickDirectory.mockRejectedValue(new Error('The file picker was cancelled by the user'));
+        await expect(saveNewFileContent('text')).rejects.toThrow('Permission denied');
     });
 });
