@@ -9,6 +9,7 @@ import { Alert, BackHandler, ToastAndroid } from 'react-native';
 import EditorScreen from '../../app/editor';
 import { SettingsContext } from '../../src/contexts/SettingsContext';
 import * as storage from '../../src/storage';
+import { BinaryFileError, UnencodableTextError } from '../../src/textEncoding';
 
 // --- Mocks -----------------------------------------------------------------------
 
@@ -78,7 +79,7 @@ beforeEach(() => {
     mockEditor.methods.setContent.mockImplementation((text: string) => { mockDoc.text = text; mockDoc.version = 0; });
 
     store.getPendingFile.mockReturnValue(null);
-    store.loadFileContentStr.mockImplementation(async () => 'hello');
+    store.loadFile.mockImplementation(async () => ({ text: 'hello', encoding: 'utf-8' }));
     store.saveFileContent.mockResolvedValue(true);
     store.saveNewFileContent.mockResolvedValue('content://dir/Untitled.txt');
 
@@ -124,7 +125,7 @@ const isUnsaved = () => screen.queryByLabelText('Unsaved changes') !== null;
 describe('opening a file', () => {
     it('loads the file and shows its name', async () => {
         await renderEditor();
-        expect(store.loadFileContentStr).toHaveBeenCalledWith('content://docs/notes.txt');
+        expect(store.loadFile).toHaveBeenCalledWith('content://docs/notes.txt');
         expect(mockEditor.props.initialContent).toBe('hello');
         expect(screen.getByText('notes.txt')).toBeTruthy();
         expect(isUnsaved()).toBe(false);
@@ -133,11 +134,11 @@ describe('opening a file', () => {
     it('uses the pending file from the picker when there is one', async () => {
         store.getPendingFile.mockReturnValue({ uri: 'content://picked/a%2Fb.txt', name: 'b.txt', mimeType: 'text/plain' });
         await renderEditor();
-        expect(store.loadFileContentStr).toHaveBeenCalledWith('content://picked/a%2Fb.txt');
+        expect(store.loadFile).toHaveBeenCalledWith('content://picked/a%2Fb.txt');
     });
 
     it('shows an error when the file cannot be read', async () => {
-        store.loadFileContentStr.mockRejectedValue(new Error('EACCES'));
+        store.loadFile.mockRejectedValue(new Error('EACCES'));
         await render(<EditorScreen />);
         await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Error', 'Could not load the file content.'));
     });
@@ -145,7 +146,7 @@ describe('opening a file', () => {
     it('does not read anything for a new file', async () => {
         mockParams = { uri: 'new', name: 'Untitled.txt', mimeType: 'text/plain' };
         await renderEditor();
-        expect(store.loadFileContentStr).not.toHaveBeenCalled();
+        expect(store.loadFile).not.toHaveBeenCalled();
         expect(mockEditor.props.initialContent).toBe('');
     });
 
@@ -176,7 +177,7 @@ describe('saving', () => {
 
         await fireEvent.press(screen.getByLabelText('Save'));
         await waitFor(() => expect(isUnsaved()).toBe(false));
-        expect(store.saveFileContent).toHaveBeenCalledWith('content://docs/notes.txt', 'hello world', 'text/plain', 'notes.txt');
+        expect(store.saveFileContent).toHaveBeenCalledWith('content://docs/notes.txt', 'hello world', 'text/plain', 'notes.txt', 'utf-8');
         expect(Alert.alert).toHaveBeenCalledWith('Success', 'File saved successfully!');
     });
 
@@ -221,14 +222,101 @@ describe('saving', () => {
         await renderEditor();
         await userTypes('first');
         await fireEvent.press(screen.getByLabelText('Save'));
-        await waitFor(() => expect(store.saveNewFileContent).toHaveBeenCalledWith('first', 'Untitled.txt', 'text/plain'));
+        await waitFor(() => expect(store.saveNewFileContent).toHaveBeenCalledWith('first', 'Untitled.txt', 'text/plain', 'utf-8'));
         await waitFor(() => expect(isUnsaved()).toBe(false));
 
         await userTypes(' second');
         await fireEvent.press(screen.getByLabelText('Save'));
         await waitFor(() => expect(store.saveFileContent)
-            .toHaveBeenCalledWith('content://dir/Untitled.txt', 'first second', 'text/plain', 'Untitled.txt'));
+            .toHaveBeenCalledWith('content://dir/Untitled.txt', 'first second', 'text/plain', 'Untitled.txt', 'utf-8'));
         expect(store.saveNewFileContent).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('binary files', () => {
+    it('shows a notice instead of the editor, and Go Back leaves', async () => {
+        store.loadFile.mockRejectedValue(new BinaryFileError());
+        await render(<EditorScreen />);
+        expect(await screen.findByText('Not a Text File')).toBeTruthy();
+        expect(screen.queryByTestId('editor-webview')).toBeNull();
+        expect(Alert.alert).not.toHaveBeenCalled();
+
+        await fireEvent.press(screen.getByText('Go Back'));
+        expect(mockRouter.back).toHaveBeenCalled();
+    });
+
+    it('reload keeps the text when the file has become binary', async () => {
+        await renderEditor();
+        store.loadFile.mockRejectedValue(new BinaryFileError());
+        await fireEvent.press(screen.getByLabelText('More options'));
+        await act(async () => { await fireEvent.press(screen.getByText('Reload File')); });
+        expect(lastAlert().title).toBe('Not a Text File');
+        expect(mockEditor.methods.setContent).not.toHaveBeenCalled();
+    });
+});
+
+describe('encodings', () => {
+    it('says so when a file is not UTF-8', async () => {
+        store.loadFile.mockResolvedValue({ text: 'Grüße', encoding: 'windows-1252' });
+        await renderEditor();
+        expect(mockEditor.props.initialContent).toBe('Grüße');
+        expect(ToastAndroid.show).toHaveBeenCalledWith('Opened as Windows-1252', ToastAndroid.LONG);
+    });
+
+    it('says nothing for UTF-8 files', async () => {
+        await renderEditor();
+        expect(ToastAndroid.show).not.toHaveBeenCalled();
+    });
+
+    it('saves the file in the encoding it was opened in', async () => {
+        store.loadFile.mockResolvedValue({ text: 'Grüße', encoding: 'windows-1252' });
+        await renderEditor();
+        await userTypes('!');
+        await fireEvent.press(screen.getByLabelText('Save'));
+        await waitFor(() => expect(store.saveFileContent)
+            .toHaveBeenCalledWith('content://docs/notes.txt', 'Grüße!', 'text/plain', 'notes.txt', 'windows-1252'));
+    });
+
+    it('offers UTF-8 when the encoding cannot store a character; cancel keeps the changes', async () => {
+        store.loadFile.mockResolvedValue({ text: 'a', encoding: 'windows-1252' });
+        store.saveFileContent.mockRejectedValueOnce(new UnencodableTextError('windows-1252', '→'));
+        await renderEditor();
+        await userTypes('→');
+        await fireEvent.press(screen.getByLabelText('Save'));
+
+        await waitFor(() => expect(lastAlert().title).toBe('Cannot Save in This Encoding'));
+        expect(lastAlert().message).toContain('"→"');
+        await pressAlertButton('Cancel');
+        expect(store.saveFileContent).toHaveBeenCalledTimes(1);
+        expect(isUnsaved()).toBe(true);
+    });
+
+    it('saves as UTF-8 when the user agrees, and keeps UTF-8 from then on', async () => {
+        store.loadFile.mockResolvedValue({ text: 'a', encoding: 'windows-1252' });
+        store.saveFileContent.mockRejectedValueOnce(new UnencodableTextError('windows-1252', '→'));
+        await renderEditor();
+        await userTypes('→');
+        await fireEvent.press(screen.getByLabelText('Save'));
+        await waitFor(() => expect(lastAlert().title).toBe('Cannot Save in This Encoding'));
+
+        await pressAlertButton('Save as UTF-8');
+        await waitFor(() => expect(isUnsaved()).toBe(false));
+        expect(store.saveFileContent).toHaveBeenLastCalledWith('content://docs/notes.txt', 'a→', 'text/plain', 'notes.txt', 'utf-8');
+
+        await userTypes('b');
+        await fireEvent.press(screen.getByLabelText('Save'));
+        await waitFor(() => expect(store.saveFileContent).toHaveBeenCalledTimes(3));
+        expect(store.saveFileContent.mock.calls[2][4]).toBe('utf-8');
+    });
+
+    it('reload picks up the encoding the file has now', async () => {
+        await renderEditor();
+        store.loadFile.mockResolvedValue({ text: 'neu', encoding: 'utf-16le' });
+        await fireEvent.press(screen.getByLabelText('More options'));
+        await act(async () => { await fireEvent.press(screen.getByText('Reload File')); });
+        await userTypes('!');
+        await fireEvent.press(screen.getByLabelText('Save'));
+        await waitFor(() => expect(store.saveFileContent.mock.calls[0][4]).toBe('utf-16le'));
     });
 });
 
@@ -371,7 +459,7 @@ describe('options menu', () => {
 
     it('reload without changes reloads right away', async () => {
         await openMenu();
-        store.loadFileContentStr.mockResolvedValue('fresh from disk');
+        store.loadFile.mockResolvedValue({ text: 'fresh from disk', encoding: 'utf-8' });
         await act(async () => { await fireEvent.press(screen.getByText('Reload File')); });
         await waitFor(() => expect(mockEditor.methods.setContent).toHaveBeenCalledWith('fresh from disk'));
         expect(Alert.alert).not.toHaveBeenCalled();
@@ -381,7 +469,7 @@ describe('options menu', () => {
         await renderEditor();
         await userTypes('x');
         await fireEvent.press(screen.getByLabelText('More options'));
-        store.loadFileContentStr.mockResolvedValue('fresh from disk');
+        store.loadFile.mockResolvedValue({ text: 'fresh from disk', encoding: 'utf-8' });
         await fireEvent.press(await screen.findByText('Reload File'));
 
         expect(lastAlert().title).toBe('Reload File');

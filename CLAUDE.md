@@ -5,6 +5,7 @@ inside a WebView; React Native and the WebView talk through `injectJavaScript` /
 
 - `app/` – screens (`index` home, `editor`, `settings`), `+native-intent.tsx` for file intents
 - `src/storage.js` – reading/writing files (expo-file-system, Storage Access Framework)
+- `src/textEncoding.js` – detects a file's encoding (UTF-8, UTF-16, Windows-1252) so it is saved back unchanged
 - `src/components/EditorWebView.tsx` – React Native side of the editor bridge
 - `src/components/editorHtml.ts` – builds the editor page; chunking helpers shared with the tests
 - `editor-web/editor.js` – the editor page itself (runs in the WebView, not in React Native)

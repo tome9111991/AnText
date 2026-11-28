@@ -2,11 +2,12 @@ import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File } from 'expo-file-system';
 
 import {
-    getPendingFile, loadFileContentStr, pickFileAndRead, readFileFromUri, saveFileContent, saveNewFileContent,
+    getPendingFile, loadFile, pickFileAndRead, readFileFromUri, saveFileContent, saveNewFileContent,
 } from '../src/storage';
+import { BinaryFileError, UnencodableTextError } from '../src/textEncoding';
 
-// A fake file system: file contents by URI, plus the URIs the app has no write access to.
-let files: Record<string, string>;
+// A fake file system: file bytes by URI, plus the URIs the app has no write access to.
+let files: Record<string, Uint8Array>;
 let readOnly: Set<string>;
 let openModes: string[];
 
@@ -24,26 +25,29 @@ const picker = DocumentPicker as jest.Mocked<typeof DocumentPicker>;
 function fakeFile(uri: string) {
     return {
         uri,
-        text: async () => {
+        bytes: async () => {
             if (!(uri in files)) throw new Error(`Unable to open input stream for URI: ${uri}`);
             return files[uri];
         },
         open: (mode: string) => {
             openModes.push(mode);
             if (readOnly.has(uri)) throw new Error('SecurityException: no write permission');
-            if (mode === 'wt') files[uri] = '';
+            if (mode === 'wt') files[uri] = new Uint8Array();
             return {
-                writeBytes: async (bytes: Uint8Array) => { files[uri] += new TextDecoder().decode(bytes); },
+                writeBytes: async (bytes: Uint8Array) => { files[uri] = new Uint8Array([...files[uri], ...bytes]); },
                 close: jest.fn(),
             };
         },
     };
 }
 
+const utf8 = (text: string) => new TextEncoder().encode(text);
+const textOf = (uri: string) => new TextDecoder().decode(files[uri]);
+
 function pickFolder(dirUri: string) {
     const createFile = jest.fn((name: string) => {
         const uri = `${dirUri}/${name}`;
-        files[uri] = '';
+        files[uri] = new Uint8Array();
         return fakeFile(uri);
     });
     pickDirectory.mockResolvedValue({ uri: dirUri, createFile });
@@ -63,28 +67,39 @@ beforeEach(() => {
     jest.spyOn(console, 'log').mockImplementation(() => {});
 });
 
-describe('loadFileContentStr', () => {
-    it('returns an empty string for new files', async () => {
-        await expect(loadFileContentStr('new')).resolves.toBe('');
-        await expect(loadFileContentStr('')).resolves.toBe('');
+describe('loadFile', () => {
+    it('returns an empty UTF-8 text for new files', async () => {
+        await expect(loadFile('new')).resolves.toEqual({ text: '', encoding: 'utf-8' });
+        await expect(loadFile('')).resolves.toEqual({ text: '', encoding: 'utf-8' });
         expect(MockFile).not.toHaveBeenCalled();
     });
 
     it('reads the URI exactly as given (no decoding)', async () => {
         const uri = 'content://com.android.externalstorage.documents/document/primary%3ADownload%2Fa.txt';
-        files[uri] = 'hello';
-        await expect(loadFileContentStr(uri)).resolves.toBe('hello');
+        files[uri] = utf8('hello');
+        await expect(loadFile(uri)).resolves.toEqual({ text: 'hello', encoding: 'utf-8' });
         expect(MockFile).toHaveBeenCalledWith(uri);
     });
 
     it('reads files from other providers such as Downloads', async () => {
         const uri = 'content://com.android.providers.downloads.documents/document/1193';
-        files[uri] = 'from Downloads';
-        await expect(loadFileContentStr(uri)).resolves.toBe('from Downloads');
+        files[uri] = utf8('from Downloads');
+        await expect(loadFile(uri)).resolves.toEqual({ text: 'from Downloads', encoding: 'utf-8' });
+    });
+
+    it('detects files that are not UTF-8', async () => {
+        files['content://x/latin1.txt'] = new Uint8Array([0x47, 0x72, 0xFC, 0xDF, 0x65]); // "Grüße" in Windows-1252
+        await expect(loadFile('content://x/latin1.txt')).resolves.toEqual({ text: 'Grüße', encoding: 'windows-1252' });
+    });
+
+    it('refuses binary files such as a KeePass database', async () => {
+        files['content://x/db.kdbx'] = new Uint8Array([0x03, 0xD9, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5, 0x01, 0x00, 0x04, 0x00, 0x8F, 0x13]);
+        await expect(loadFile('content://x/db.kdbx')).rejects.toBeInstanceOf(BinaryFileError);
+        expect(console.error).not.toHaveBeenCalled(); // expected outcome, Expo Go would show it as a red error
     });
 
     it('fails when the file cannot be read', async () => {
-        await expect(loadFileContentStr('content://x/missing.txt')).rejects.toThrow('Unable to open input stream');
+        await expect(loadFile('content://x/missing.txt')).rejects.toThrow('Unable to open input stream');
     });
 });
 
@@ -135,17 +150,34 @@ describe('opening files', () => {
 describe('saveFileContent', () => {
     it('overwrites the original file in truncate mode', async () => {
         const uri = 'content://com.android.providers.downloads.documents/document/7';
-        files[uri] = 'a much longer old content';
+        files[uri] = utf8('a much longer old content');
         await expect(saveFileContent(uri, '{}', 'application/json', 'a.json')).resolves.toBe(true);
-        expect(files[uri]).toBe('{}');
+        expect(textOf(uri)).toBe('{}');
         expect(openModes).toEqual(['wt']); // plain "w" leaves old bytes behind on some providers
         expect(pickDirectory).not.toHaveBeenCalled();
     });
 
-    it('writes UTF-8', async () => {
-        files['content://x/u.txt'] = '';
+    it('writes UTF-8 by default', async () => {
+        files['content://x/u.txt'] = new Uint8Array();
         await saveFileContent('content://x/u.txt', 'Grüße 👋');
-        expect(files['content://x/u.txt']).toBe('Grüße 👋');
+        expect(textOf('content://x/u.txt')).toBe('Grüße 👋');
+    });
+
+    it('opening and saving keeps the encoding and every byte', async () => {
+        const original = new Uint8Array([0x47, 0x72, 0xFC, 0xDF, 0x65, 0x0D, 0x0A, 0x80, 0x81]);
+        files['content://x/old.txt'] = original;
+        const { text, encoding } = await loadFile('content://x/old.txt');
+        await saveFileContent('content://x/old.txt', text, 'text/plain', 'old.txt', encoding);
+        expect([...files['content://x/old.txt']]).toEqual([...original]);
+    });
+
+    it('does not touch the file when the encoding cannot store the text', async () => {
+        files['content://x/old.txt'] = new Uint8Array([0x61]);
+        await expect(saveFileContent('content://x/old.txt', 'a→', 'text/plain', 'old.txt', 'windows-1252'))
+            .rejects.toBeInstanceOf(UnencodableTextError);
+        expect([...files['content://x/old.txt']]).toEqual([0x61]);
+        expect(openModes).toEqual([]);
+        expect(pickDirectory).not.toHaveBeenCalled();
     });
 
     it('saves a copy with the original name when the direct write fails', async () => {
@@ -154,7 +186,7 @@ describe('saveFileContent', () => {
 
         await expect(saveFileContent('content://x/a.json', '{}', 'application/json', 'a.json')).resolves.toBe('content://dir/a.json');
         expect(createFile).toHaveBeenCalledWith('a.json', 'application/json');
-        expect(files['content://dir/a.json']).toBe('{}');
+        expect(textOf('content://dir/a.json')).toBe('{}');
     });
 
     it('fails when the user does not pick a folder', async () => {
@@ -170,7 +202,7 @@ describe('saveNewFileContent', () => {
 
         await expect(saveNewFileContent('text')).resolves.toBe('content://dir/Untitled.txt');
         expect(createFile).toHaveBeenCalledWith('Untitled.txt', 'text/plain');
-        expect(files['content://dir/Untitled.txt']).toBe('text');
+        expect(textOf('content://dir/Untitled.txt')).toBe('text');
     });
 
     it('fails when the user does not pick a folder', async () => {

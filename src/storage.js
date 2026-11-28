@@ -1,6 +1,8 @@
 import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, FileMode } from 'expo-file-system';
 
+import { BinaryFileError, decodeText, detectEncoding, encodeText, looksBinary } from './textEncoding';
+
 let PendingFile = null;
 
 export const setPendingFile = (fileData) => {
@@ -13,13 +15,20 @@ export const getPendingFile = () => {
     return file;
 };
 
-export const loadFileContentStr = async (uri) => {
+// Reads a file and detects its encoding: { text, encoding }. Pass the encoding to the save
+// functions so the file is written back the way it was.
+export const loadFile = async (uri) => {
     try {
-        if (!uri || uri === 'new') return '';
+        if (!uri || uri === 'new') return { text: '', encoding: 'utf-8' };
         // Do NOT decodeURIComponent here, it destroys important path encoded segments from Android DocumentPicker
-        return await new File(uri).text();
+        const bytes = await new File(uri).bytes();
+        const encoding = detectEncoding(bytes);
+        // Editing binary data as text would damage it (e.g. line endings get normalized).
+        if (looksBinary(bytes, encoding)) throw new BinaryFileError();
+        return { text: decodeText(bytes, encoding), encoding };
     } catch (error) {
-        console.error('Error in loadFileContentStr:', error);
+        // A binary file is an expected outcome the editor shows itself, not an error worth logging.
+        if (!(error instanceof BinaryFileError)) console.error('Error in loadFile:', error);
         throw error;
     }
 };
@@ -98,10 +107,10 @@ export const readFileFromUri = async (uri) => {
 
 // Overwrites the file. Truncate mode ("wt") matters for content:// URIs: with plain "w" some
 // providers (Downloads, media, cloud) keep the old bytes past the new end when the text got shorter.
-const writeText = async (uri, content) => {
+const writeBytes = async (uri, bytes) => {
     const handle = new File(uri).open(FileMode.Truncate);
     try {
-        await handle.writeBytes(new TextEncoder().encode(content));
+        await handle.writeBytes(bytes);
     } finally {
         handle.close();
     }
@@ -118,16 +127,19 @@ const createFileInPickedFolder = async (fileName, mimeType) => {
     return directory.createFile(fileName, mimeType);
 };
 
-export const saveFileContent = async (uri, content, mimeType = 'text/plain', fileName = 'edited_file.txt') => {
+// Both save functions encode first: if the encoding cannot store the text (UnencodableTextError),
+// nothing has been written or asked yet.
+export const saveFileContent = async (uri, content, mimeType = 'text/plain', fileName = 'edited_file.txt', encoding = 'utf-8') => {
     try {
+        const bytes = encodeText(content, encoding);
         try {
-            await writeText(uri, content);
+            await writeBytes(uri, bytes);
             return true;
         } catch (directWriteError) {
             // No write access to the original (e.g. the provider is read-only): save a copy instead.
             console.log('Direct write failed, saving a copy:', directWriteError);
             const newFile = await createFileInPickedFolder(fileName || 'edited_file.txt', mimeType || 'text/plain');
-            await writeText(newFile.uri, content);
+            await writeBytes(newFile.uri, bytes);
             return newFile.uri;
         }
     } catch (error) {
@@ -136,10 +148,11 @@ export const saveFileContent = async (uri, content, mimeType = 'text/plain', fil
     }
 };
 
-export const saveNewFileContent = async (content, fileName = 'Untitled.txt', mimeType = 'text/plain') => {
+export const saveNewFileContent = async (content, fileName = 'Untitled.txt', mimeType = 'text/plain', encoding = 'utf-8') => {
     try {
+        const bytes = encodeText(content, encoding);
         const newFile = await createFileInPickedFolder(fileName, mimeType);
-        await writeText(newFile.uri, content);
+        await writeBytes(newFile.uri, bytes);
         return newFile.uri;
     } catch (error) {
         console.error('Error saving new file:', error);

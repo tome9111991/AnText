@@ -9,8 +9,12 @@ import EditorMenu from '../src/components/EditorMenu';
 import { EditorWebView, EditorWebViewRef } from '../src/components/EditorWebView';
 import { languageForFile } from '../src/components/editorLanguages';
 import { useSettings } from '../src/contexts/SettingsContext';
-import { getPendingFile, loadFileContentStr, pickFileAndRead, saveFileContent, saveNewFileContent } from '../src/storage';
+import { getPendingFile, loadFile, pickFileAndRead, saveFileContent, saveNewFileContent } from '../src/storage';
+import { BinaryFileError, ENCODING_LABELS, UnencodableTextError } from '../src/textEncoding';
 import { COLORS, FONTS, SIZES } from '../src/theme';
+
+const BINARY_FILE_MESSAGE =
+    'This file contains binary data, like a database, an image or an encrypted file. It cannot be edited as text without damaging it.';
 
 export default function EditorScreen() {
     const router = useRouter();
@@ -30,6 +34,10 @@ export default function EditorScreen() {
     const [isWordWrap, setIsWordWrap] = useState(settings.defaultWordWrap);
     const [isMenuVisible, setIsMenuVisible] = useState(false);
     const [showLineNumbers, setShowLineNumbers] = useState(settings.defaultShowLineNumbers);
+    // The encoding the file was read in; saving writes it back in the same encoding.
+    const [encoding, setEncoding] = useState('utf-8');
+    // The file is binary data (database, image, encrypted file, ...) and is not shown.
+    const [isBinaryFile, setIsBinaryFile] = useState(false);
 
     const editorRef = useRef<EditorWebViewRef>(null);
     // Set when the user agreed to discard the changes before the screen is left (see usePreventRemove).
@@ -43,6 +51,12 @@ export default function EditorScreen() {
         setShowLineNumbers(settings.defaultShowLineNumbers);
     }
 
+    const showEncodingNotice = (fileEncoding: string) => {
+        if (fileEncoding === 'utf-8' || fileEncoding === 'utf-8-bom') return;
+        const label = ENCODING_LABELS[fileEncoding as keyof typeof ENCODING_LABELS] ?? fileEncoding;
+        ToastAndroid.show(`Opened as ${label}`, ToastAndroid.LONG);
+    };
+
     useEffect(() => {
         const loadFileContent = async () => {
             setIsLoading(true);
@@ -55,12 +69,19 @@ export default function EditorScreen() {
 
                 if (safeUri && safeUri !== 'new') {
                     setCurrentUri(safeUri);
-                    text = await loadFileContentStr(safeUri);
+                    const loaded = await loadFile(safeUri);
+                    text = loaded.text;
+                    setEncoding(loaded.encoding);
+                    showEncodingNotice(loaded.encoding);
                 }
 
                 setInitialContent(text);
                 setHasUnsavedChanges(false);
             } catch (error) {
+                if (error instanceof BinaryFileError) {
+                    setIsBinaryFile(true);
+                    return;
+                }
                 console.error("Failed to load file content:", error);
                 Alert.alert("Error", "Could not load the file content.");
             } finally {
@@ -82,10 +103,10 @@ export default function EditorScreen() {
         editorRef.current?.requestSave();
     };
 
-    const onSaveRequested = async (contentToSave: string, version: number) => {
+    const onSaveRequested = async (contentToSave: string, version: number, saveEncoding = encoding) => {
         try {
             if (currentUri === 'new' || !currentUri) {
-                const newUri = await saveNewFileContent(contentToSave, name || 'Untitled.txt', mimeType || 'text/plain');
+                const newUri = await saveNewFileContent(contentToSave, name || 'Untitled.txt', mimeType || 'text/plain', saveEncoding);
                 if (newUri) {
                     setCurrentUri(newUri);
                     // The editor reports back whether there were further edits during the save.
@@ -93,14 +114,27 @@ export default function EditorScreen() {
                     Alert.alert('Success', 'File created and saved successfully!');
                 }
             } else {
-                const newUri = await saveFileContent(currentUri, contentToSave, mimeType, name);
+                const newUri = await saveFileContent(currentUri, contentToSave, mimeType, name, saveEncoding);
                 if (newUri && typeof newUri === 'string' && newUri !== currentUri) {
                     setCurrentUri(newUri);
                 }
                 editorRef.current?.markSaved(version);
                 Alert.alert('Success', 'File saved successfully!');
             }
-        } catch {
+            setEncoding(saveEncoding);
+        } catch (error) {
+            if (error instanceof UnencodableTextError) {
+                // Nothing was written. Offer UTF-8, which can store every character.
+                Alert.alert(
+                    'Cannot Save in This Encoding',
+                    `This file is in ${ENCODING_LABELS[error.encoding as keyof typeof ENCODING_LABELS]}, which cannot store "${error.character}". Save it as UTF-8 instead?`,
+                    [
+                        { text: 'Cancel', style: 'cancel' },
+                        { text: 'Save as UTF-8', onPress: () => { setIsSaving(true); onSaveRequested(contentToSave, version, 'utf-8'); } },
+                    ]
+                );
+                return;
+            }
             Alert.alert('Save Error', 'Could not save the file automatically. You may need to grant storage permissions or save it as a new file.');
         } finally {
             setIsSaving(false);
@@ -133,11 +167,16 @@ export default function EditorScreen() {
 
     const loadFileContentFromSource = async (fileUri: string) => {
         try {
-            const freshContent = await loadFileContentStr(fileUri);
-            editorRef.current?.setContent(freshContent);
+            const fresh = await loadFile(fileUri);
+            editorRef.current?.setContent(fresh.text);
+            setEncoding(fresh.encoding);
             setHasUnsavedChanges(false);
             ToastAndroid.show('File reloaded from disk', ToastAndroid.SHORT);
         } catch (error) {
+            if (error instanceof BinaryFileError) {
+                Alert.alert('Not a Text File', BINARY_FILE_MESSAGE);
+                return;
+            }
             console.error("Failed to reload file content:", error);
             Alert.alert("Error", "Could not reload the file content from disk.");
         }
@@ -357,7 +396,15 @@ export default function EditorScreen() {
             </View>
 
             <View style={[styles.editorWrapper, { paddingBottom: Math.max(insets.bottom, 0) }]}>
-                {isLoading || initialContent === undefined ? (
+                {isBinaryFile ? (
+                    <View style={styles.errorContainer}>
+                        <Text style={styles.errorText}>Not a Text File</Text>
+                        <Text style={styles.messageText}>{BINARY_FILE_MESSAGE}</Text>
+                        <TouchableOpacity onPress={handleBack} style={styles.backButton}>
+                            <Text style={styles.backButtonText}>Go Back</Text>
+                        </TouchableOpacity>
+                    </View>
+                ) : isLoading || initialContent === undefined ? (
                     <View style={styles.loadingContainer}>
                         <ActivityIndicator size="large" color={COLORS.primary} />
                         <Text style={{ marginTop: 10, color: COLORS.textHint }}>Loading File...</Text>
@@ -476,6 +523,13 @@ const styles = StyleSheet.create({
     errorText: {
         color: COLORS.error,
         fontSize: SIZES.large,
+        marginBottom: SIZES.large,
+    },
+    messageText: {
+        color: COLORS.textSecondary,
+        fontSize: SIZES.font,
+        textAlign: 'center',
+        paddingHorizontal: SIZES.extraLarge,
         marginBottom: SIZES.large,
     },
     backButton: {
