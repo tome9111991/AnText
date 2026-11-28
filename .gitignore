@@ -36,15 +36,13 @@ yarn-error.*
 # typescript
 *.tsbuildinfo
 
-app-example
-
 # generated native folders
 /ios
 /android
 
-# Gemini context
-GEMINI.md
-
 # test output
 /test-results/
 /playwright-report/
+
+# Gemini context
+GEMINI.md

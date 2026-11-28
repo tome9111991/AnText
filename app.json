@@ -8,9 +8,6 @@
     "scheme": "antext",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#121212",
-    "ios": {
-      "supportsTablet": true
-    },
     "android": {
       "adaptiveIcon": {
         "backgroundColor": "#121212",
@@ -92,10 +89,6 @@
           ]
         }
       ]
-    },
-    "web": {
-      "output": "static",
-      "favicon": "./assets/images/favicon.png"
     },
     "plugins": [
       "expo-router",

@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, usePreventRemove, useRouter } from 'expo-router';
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, BackHandler, KeyboardAvoidingView, Platform, StyleSheet, Text, ToastAndroid, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, BackHandler, Platform, StyleSheet, Text, ToastAndroid, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import EditorMenu from '../src/components/EditorMenu';
@@ -115,7 +115,7 @@ export default function EditorScreen() {
         if (!content) return;
         await Clipboard.setStringAsync(content);
         // Android 13+ shows its own clipboard confirmation.
-        if (Platform.OS === 'android' && Number(Platform.Version) < 33) {
+        if (Number(Platform.Version) < 33) {
             ToastAndroid.show('Copied to clipboard', ToastAndroid.SHORT);
         }
     };
@@ -131,19 +131,12 @@ export default function EditorScreen() {
         ]);
     };
 
-    const loadFileContentFromSource = async (fileUri: string, showToast = false) => {
+    const loadFileContentFromSource = async (fileUri: string) => {
         try {
             const freshContent = await loadFileContentStr(fileUri);
             editorRef.current?.setContent(freshContent);
             setHasUnsavedChanges(false);
-
-            if (showToast) {
-                if (Platform.OS === 'android') {
-                    ToastAndroid.show('File reloaded from disk', ToastAndroid.SHORT);
-                } else {
-                    Alert.alert('Reloaded', 'File reloaded from disk.');
-                }
-            }
+            ToastAndroid.show('File reloaded from disk', ToastAndroid.SHORT);
         } catch (error) {
             console.error("Failed to reload file content:", error);
             Alert.alert("Error", "Could not reload the file content from disk.");
@@ -159,11 +152,11 @@ export default function EditorScreen() {
                 {
                     text: "Reload",
                     style: "destructive",
-                    onPress: () => loadFileContentFromSource(currentUri, true)
+                    onPress: () => loadFileContentFromSource(currentUri)
                 }
             ]);
         } else {
-            await loadFileContentFromSource(currentUri, true);
+            await loadFileContentFromSource(currentUri);
         }
     };
 
@@ -249,12 +242,7 @@ export default function EditorScreen() {
 
     const handleWordWrapAutoDisabled = () => {
         setIsWordWrap(false);
-        const msg = 'Word wrap turned off: this file has very long lines';
-        if (Platform.OS === 'android') {
-            ToastAndroid.show(msg, ToastAndroid.LONG);
-        } else {
-            Alert.alert('Word Wrap', msg);
-        }
+        ToastAndroid.show('Word wrap turned off: this file has very long lines', ToastAndroid.LONG);
     };
 
     const handlePaste = async () => {
@@ -368,10 +356,7 @@ export default function EditorScreen() {
                 </TouchableOpacity>
             </View>
 
-            <KeyboardAvoidingView
-                style={[styles.editorWrapper, { paddingBottom: Math.max(insets.bottom, 0) }]}
-                behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-            >
+            <View style={[styles.editorWrapper, { paddingBottom: Math.max(insets.bottom, 0) }]}>
                 {isLoading || initialContent === undefined ? (
                     <View style={styles.loadingContainer}>
                         <ActivityIndicator size="large" color={COLORS.primary} />
@@ -391,7 +376,7 @@ export default function EditorScreen() {
                         onWordWrapAutoDisabled={handleWordWrapAutoDisabled}
                     />
                 )}
-            </KeyboardAvoidingView>
+            </View>
         </View>
     );
 }

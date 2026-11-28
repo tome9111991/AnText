@@ -108,9 +108,4 @@ const styles = StyleSheet.create({
         color: COLORS.textSecondary,
         fontFamily: FONTS.regular,
     },
-    infoText: {
-        fontSize: SIZES.medium,
-        color: COLORS.textHint,
-        fontFamily: FONTS.regular,
-    }
 });

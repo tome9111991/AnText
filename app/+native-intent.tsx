@@ -1,4 +1,4 @@
-export async function redirectSystemPath({ path, initial }: { path: string; initial: boolean }) {
+export async function redirectSystemPath({ path }: { path: string; initial: boolean }) {
     // Intercept Android content provider paths or deep links that are actually intent files.
     // This prevents Expo Router from throwing an "Unmatched Route" error.
     if (

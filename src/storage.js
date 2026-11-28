@@ -82,29 +82,24 @@ export const pickFileAndRead = async () => {
 };
 
 export const readFileFromUri = async (uri) => {
+    let name = 'Opened File';
     try {
-        let name = 'Opened File';
-        try {
-            const decoded = decodeURIComponent(uri);
-            const parts = decoded.split('/');
-            const lastPart = parts[parts.length - 1];
-            if (lastPart) name = lastPart;
-        } catch {
-            // Malformed escape sequence: keep the default name.
-        }
-
-        const fileData = {
-            uri: uri,
-            name: name,
-            mimeType: 'text/plain',
-        };
-        setPendingFile(fileData);
-
-        return fileData;
-    } catch (error) {
-        console.error('Error reading file from uri:', error);
-        throw error;
+        const decoded = decodeURIComponent(uri);
+        const parts = decoded.split('/');
+        const lastPart = parts[parts.length - 1];
+        if (lastPart) name = lastPart;
+    } catch {
+        // Malformed escape sequence: keep the default name.
     }
+
+    const fileData = {
+        uri: uri,
+        name: name,
+        mimeType: 'text/plain',
+    };
+    setPendingFile(fileData);
+
+    return fileData;
 };
 
 
