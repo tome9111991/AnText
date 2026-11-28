@@ -31,10 +31,33 @@ export const loadFileContentStr = async (uri) => {
     }
 };
 
+// What the file picker shows: text and code files. Hides images, audio, video, PDFs, archives, APKs
+// and office documents.
+// - application/octet-stream: Android does not know many code extensions (.kt, .toml, .env,
+//   Dockerfile, .gitignore, ...) and reports them as octet-stream; without it they would be hidden.
+// - video/mp2t: Android maps .ts (TypeScript) to MPEG transport stream.
+export const PICKABLE_MIME_TYPES = [
+    'text/*',
+    'application/octet-stream',
+    'application/json', 'application/ld+json', 'application/manifest+json', 'application/geo+json',
+    'application/x-ipynb+json',
+    'application/xml', 'application/xhtml+xml', 'application/rss+xml', 'application/atom+xml',
+    'application/gpx+xml', 'application/vnd.google-earth.kml+xml', 'image/svg+xml',
+    'application/javascript', 'application/x-javascript', 'application/ecmascript',
+    'application/typescript', 'application/x-typescript', 'video/mp2t',
+    'application/x-python', 'application/x-python-code',
+    'application/x-sh', 'application/x-shellscript', 'application/x-csh',
+    'application/x-php', 'application/x-httpd-php', 'application/x-ruby', 'application/x-perl',
+    'application/sql', 'application/x-sql',
+    'application/yaml', 'application/x-yaml', 'application/toml',
+    'application/csv', 'application/x-tex', 'application/x-latex', 'application/x-subrip',
+    'application/x-desktop', 'application/x-wine-extension-ini',
+];
+
 export const pickFileAndRead = async () => {
     try {
         const result = await DocumentPicker.getDocumentAsync({
-            type: '*/*',
+            type: PICKABLE_MIME_TYPES,
             copyToCacheDirectory: false, // Prevents creating duplicate cache files for huge files
         });
 

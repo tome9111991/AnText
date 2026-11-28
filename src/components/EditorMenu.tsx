@@ -6,6 +6,7 @@ import { COLORS, FONTS, SIZES } from '../theme';
 interface EditorMenuProps {
     visible: boolean;
     onClose: () => void;
+    onOpenFile: () => void;
     showLineNumbers: boolean;
     onToggleLineNumbers: () => void;
     onCopyAll: () => void;
@@ -17,7 +18,7 @@ interface EditorMenuProps {
 }
 
 export default function EditorMenu({
-    visible, onClose, showLineNumbers, onToggleLineNumbers,
+    visible, onClose, onOpenFile, showLineNumbers, onToggleLineNumbers,
     onCopyAll, onSelectAll, onReload, onClear, onSettings, onExit
 }: EditorMenuProps) {
     return (
@@ -34,6 +35,11 @@ export default function EditorMenu({
                             <View style={styles.menuHeader}>
                                 <Text style={styles.menuTitle}>Options</Text>
                             </View>
+
+                            <TouchableOpacity style={styles.menuItem} onPress={() => { onClose(); onOpenFile(); }}>
+                                <Ionicons name="folder-open-outline" size={24} color={COLORS.text} style={styles.menuIcon} />
+                                <Text style={styles.menuText}>Open File</Text>
+                            </TouchableOpacity>
 
                             <TouchableOpacity style={styles.menuItem} onPress={() => { onToggleLineNumbers(); onClose(); }}>
                                 <Ionicons name={showLineNumbers ? "checkbox-outline" : "square-outline"} size={24} color={COLORS.text} style={styles.menuIcon} />

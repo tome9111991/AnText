@@ -9,7 +9,7 @@ import EditorMenu from '../src/components/EditorMenu';
 import { EditorWebView, EditorWebViewRef } from '../src/components/EditorWebView';
 import { languageForFile } from '../src/components/editorLanguages';
 import { useSettings } from '../src/contexts/SettingsContext';
-import { getPendingFile, loadFileContentStr, saveFileContent, saveNewFileContent } from '../src/storage';
+import { getPendingFile, loadFileContentStr, pickFileAndRead, saveFileContent, saveNewFileContent } from '../src/storage';
 import { COLORS, FONTS, SIZES } from '../src/theme';
 
 export default function EditorScreen() {
@@ -32,6 +32,8 @@ export default function EditorScreen() {
     const [showLineNumbers, setShowLineNumbers] = useState(settings.defaultShowLineNumbers);
 
     const editorRef = useRef<EditorWebViewRef>(null);
+    // Set when the user agreed to discard the changes before the screen is left (see usePreventRemove).
+    const discardConfirmedRef = useRef(false);
 
     // When the defaults change in the settings, apply them (adjusting state during render instead of in an effect).
     const [appliedDefaults, setAppliedDefaults] = useState({ wrap: settings.defaultWordWrap, lines: settings.defaultShowLineNumbers });
@@ -183,6 +185,11 @@ export default function EditorScreen() {
     // Catches every way of leaving the screen: the close button, the Android back button/gesture
     // and navigations triggered from outside (e.g. another file opened from a file manager).
     usePreventRemove(hasUnsavedChanges, ({ repeat }) => {
+        // The user already agreed to discard the changes (Open File asks before the picker).
+        if (discardConfirmedRef.current) {
+            repeat();
+            return;
+        }
         Alert.alert(
             'Unsaved Changes',
             'You have unsaved changes. Are you sure you want to leave?',
@@ -205,6 +212,38 @@ export default function EditorScreen() {
             router.back();
         } else {
             router.replace('/');
+        }
+    };
+
+    // Replaces this editor with the picked file. With unsaved changes the user is asked before the
+    // picker opens, not after a file was chosen.
+    const handleOpenFile = () => {
+        if (!hasUnsavedChanges) {
+            pickAndOpenFile(false);
+            return;
+        }
+        Alert.alert(
+            'Unsaved Changes',
+            'You have unsaved changes. Discard them and open another file?',
+            [
+                { text: 'Cancel', style: 'cancel' },
+                { text: 'Discard', style: 'destructive', onPress: () => pickAndOpenFile(true) },
+            ]
+        );
+    };
+
+    const pickAndOpenFile = async (discardChanges: boolean) => {
+        try {
+            const fileData = await pickFileAndRead();
+            // Picker cancelled: stay in the editor, the changes are kept.
+            if (!fileData) return;
+            discardConfirmedRef.current = discardChanges;
+            router.replace({
+                pathname: '/editor',
+                params: { uri: fileData.uri, name: fileData.name, mimeType: fileData.mimeType },
+            });
+        } catch {
+            Alert.alert('Error', 'Could not open the file. Please try another one.');
         }
     };
 
@@ -241,6 +280,7 @@ export default function EditorScreen() {
             <EditorMenu
                 visible={isMenuVisible}
                 onClose={() => setIsMenuVisible(false)}
+                onOpenFile={handleOpenFile}
                 showLineNumbers={showLineNumbers}
                 onToggleLineNumbers={() => setShowLineNumbers(!showLineNumbers)}
                 onCopyAll={handleCopyAll}

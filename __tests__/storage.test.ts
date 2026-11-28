@@ -73,6 +73,21 @@ describe('opening files', () => {
         expect(getPendingFile()).toBeNull();
     });
 
+    it('the picker only offers text and code files', async () => {
+        picker.getDocumentAsync.mockResolvedValue({ canceled: true, assets: null } as any);
+        await pickFileAndRead();
+        const { type } = picker.getDocumentAsync.mock.calls[0][0] as { type: string[] };
+        expect(type).toEqual(expect.arrayContaining([
+            'text/*', 'application/json', 'application/xml', 'application/javascript',
+            'application/octet-stream', // unknown extensions (.kt, .toml, Dockerfile, ...)
+            'video/mp2t', // .ts on Android
+        ]));
+        expect(type).not.toContain('*/*');
+        for (const binary of ['image/', 'audio/', 'application/pdf', 'application/zip']) {
+            expect(type.filter((t) => t.startsWith(binary) && t !== 'image/svg+xml')).toEqual([]);
+        }
+    });
+
     it('derives the file name from an intent URI', async () => {
         const file = await readFileFromUri('content://docs/document/primary%3ADownload%2Fnotes.md');
         expect(file).toEqual({ uri: 'content://docs/document/primary%3ADownload%2Fnotes.md', name: 'notes.md', mimeType: 'text/plain' });

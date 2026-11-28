@@ -390,6 +390,81 @@ describe('options menu', () => {
         expect(isUnsaved()).toBe(false);
     });
 
+    it('open file replaces the editor with the picked file', async () => {
+        store.pickFileAndRead.mockResolvedValue({ uri: 'content://picked/2', name: 'b.json', mimeType: 'application/json' });
+        await openMenu();
+        await fireEvent.press(screen.getByText('Open File'));
+        await waitFor(() => expect(mockRouter.replace).toHaveBeenCalledWith({
+            pathname: '/editor',
+            params: { uri: 'content://picked/2', name: 'b.json', mimeType: 'application/json' },
+        }));
+        expect(mockNav.left).toBe(1);
+        expect(screen.queryByText('Options')).toBeNull(); // menu closed
+    });
+
+    it('open file stays in the editor when the picker is cancelled', async () => {
+        store.pickFileAndRead.mockResolvedValue(null);
+        await openMenu();
+        await act(async () => { await fireEvent.press(screen.getByText('Open File')); });
+        expect(mockRouter.replace).not.toHaveBeenCalled();
+        expect(Alert.alert).not.toHaveBeenCalled();
+    });
+
+    it('open file shows an error when the picker fails', async () => {
+        store.pickFileAndRead.mockRejectedValue(new Error('boom'));
+        await openMenu();
+        await fireEvent.press(screen.getByText('Open File'));
+        await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Error', 'Could not open the file. Please try another one.'));
+    });
+
+    describe('open file with unsaved changes', () => {
+        async function pressOpenFileWithChanges() {
+            store.pickFileAndRead.mockResolvedValue({ uri: 'content://picked/3', name: 'c.txt', mimeType: 'text/plain' });
+            await renderEditor();
+            await userTypes('x');
+            await fireEvent.press(screen.getByLabelText('More options'));
+            await fireEvent.press(await screen.findByText('Open File'));
+        }
+
+        it('asks before the picker opens; cancel keeps the editor', async () => {
+            await pressOpenFileWithChanges();
+            expect(lastAlert().title).toBe('Unsaved Changes');
+            expect(store.pickFileAndRead).not.toHaveBeenCalled();
+
+            await pressAlertButton('Cancel');
+            expect(store.pickFileAndRead).not.toHaveBeenCalled();
+            expect(mockNav.left).toBe(0);
+            expect(isUnsaved()).toBe(true);
+        });
+
+        it('discard opens the picker and then the file, without asking again', async () => {
+            await pressOpenFileWithChanges();
+            await pressAlertButton('Discard');
+
+            await waitFor(() => expect(mockRouter.replace).toHaveBeenCalledWith({
+                pathname: '/editor',
+                params: { uri: 'content://picked/3', name: 'c.txt', mimeType: 'text/plain' },
+            }));
+            expect(mockNav.left).toBe(1);
+            expect(Alert.alert).toHaveBeenCalledTimes(1);
+        });
+
+        it('cancelling the picker after discard keeps the editor and its changes', async () => {
+            await pressOpenFileWithChanges();
+            store.pickFileAndRead.mockResolvedValue(null);
+            await pressAlertButton('Discard');
+
+            expect(store.pickFileAndRead).toHaveBeenCalledTimes(1);
+            expect(mockRouter.replace).not.toHaveBeenCalled();
+            expect(isUnsaved()).toBe(true);
+
+            // Leaving later still asks.
+            await fireEvent.press(screen.getByLabelText('Close'));
+            expect(lastAlert().message).toBe('You have unsaved changes. Are you sure you want to leave?');
+            expect(mockNav.left).toBe(0);
+        });
+    });
+
     it('opens the settings', async () => {
         await openMenu();
         await fireEvent.press(screen.getByText('Settings'));
