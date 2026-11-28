@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as Clipboard from 'expo-clipboard';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, usePreventRemove, useRouter } from 'expo-router';
 import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, BackHandler, KeyboardAvoidingView, Platform, StyleSheet, Text, ToastAndroid, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -46,9 +46,10 @@ export default function EditorScreen() {
             setIsLoading(true);
             try {
                 let text = '';
+                // useLocalSearchParams already decodes the params; decoding again would break
+                // content:// URIs that contain encoded segments (e.g. primary%3ADownload%2F...).
                 const pending = getPendingFile();
-                const actualUri = pending?.uri || uri;
-                const safeUri = pending ? actualUri : (actualUri ? decodeURIComponent(actualUri) : '');
+                const safeUri = pending?.uri || uri || '';
 
                 if (safeUri && safeUri !== 'new') {
                     setCurrentUri(safeUri);
@@ -79,24 +80,25 @@ export default function EditorScreen() {
         editorRef.current?.requestSave();
     };
 
-    const onSaveRequested = async (contentToSave: string) => {
+    const onSaveRequested = async (contentToSave: string, version: number) => {
         try {
             if (currentUri === 'new' || !currentUri) {
                 const newUri = await saveNewFileContent(contentToSave, name || 'Untitled.txt', mimeType || 'text/plain');
                 if (newUri) {
                     setCurrentUri(newUri);
-                    setHasUnsavedChanges(false);
+                    // The editor reports back whether there were further edits during the save.
+                    editorRef.current?.markSaved(version);
                     Alert.alert('Success', 'File created and saved successfully!');
                 }
             } else {
-                const newUri = await saveFileContent(currentUri, contentToSave, mimeType);
+                const newUri = await saveFileContent(currentUri, contentToSave, mimeType, name);
                 if (newUri && typeof newUri === 'string' && newUri !== currentUri) {
                     setCurrentUri(newUri);
                 }
-                setHasUnsavedChanges(false);
+                editorRef.current?.markSaved(version);
                 Alert.alert('Success', 'File saved successfully!');
             }
-        } catch (error) {
+        } catch {
             Alert.alert('Save Error', 'Could not save the file automatically. You may need to grant storage permissions or save it as a new file.');
         } finally {
             setIsSaving(false);
@@ -108,13 +110,11 @@ export default function EditorScreen() {
     };
 
     const onCopyContent = async (content: string) => {
+        if (!content) return;
         await Clipboard.setStringAsync(content);
-        if (content.length > 50) {
-            if (Platform.OS === 'android') {
-                ToastAndroid.show('Copied to clipboard', ToastAndroid.SHORT);
-            } else {
-                Alert.alert('Copied', 'Content copied to clipboard');
-            }
+        // Android 13+ shows its own clipboard confirmation.
+        if (Platform.OS === 'android' && Number(Platform.Version) < 33) {
+            ToastAndroid.show('Copied to clipboard', ToastAndroid.SHORT);
         }
     };
 
@@ -180,18 +180,31 @@ export default function EditorScreen() {
         }
     };
 
+    // Catches every way of leaving the screen: the close button, the Android back button/gesture
+    // and navigations triggered from outside (e.g. another file opened from a file manager).
+    usePreventRemove(hasUnsavedChanges, ({ repeat }) => {
+        Alert.alert(
+            'Unsaved Changes',
+            'You have unsaved changes. Are you sure you want to leave?',
+            [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                    text: 'Discard',
+                    style: 'destructive',
+                    onPress: () => {
+                        setHasUnsavedChanges(false);
+                        repeat();
+                    },
+                },
+            ]
+        );
+    });
+
     const handleBack = () => {
-        if (hasUnsavedChanges) {
-            Alert.alert(
-                'Unsaved Changes',
-                'You have unsaved changes. Are you sure you want to leave?',
-                [
-                    { text: 'Cancel', style: 'cancel' },
-                    { text: 'Discard', style: 'destructive', onPress: () => router.back() }
-                ]
-            );
-        } else {
+        if (router.canGoBack()) {
             router.back();
+        } else {
+            router.replace('/');
         }
     };
 
@@ -239,7 +252,7 @@ export default function EditorScreen() {
             />
 
             <View style={styles.header}>
-                <TouchableOpacity onPress={() => setIsMenuVisible(true)} style={styles.iconButton}>
+                <TouchableOpacity onPress={() => setIsMenuVisible(true)} accessibilityRole="button" accessibilityLabel="More options" style={styles.iconButton}>
                     <Ionicons name="ellipsis-vertical" size={28} color={COLORS.text} />
                 </TouchableOpacity>
 
@@ -247,19 +260,22 @@ export default function EditorScreen() {
                     <Text style={styles.fileName} numberOfLines={1} ellipsizeMode="middle">
                         {name || 'Untitled File'}
                     </Text>
-                    {hasUnsavedChanges && <Text style={styles.unsavedIndicator}>*</Text>}
+                    {hasUnsavedChanges && <Text style={styles.unsavedIndicator} accessibilityLabel="Unsaved changes">*</Text>}
                 </View>
 
-                <TouchableOpacity onPress={() => editorRef.current?.toggleSearch()} style={styles.iconButton}>
+                <TouchableOpacity onPress={() => editorRef.current?.toggleSearch()} accessibilityRole="button" accessibilityLabel="Search" style={styles.iconButton}>
                     <Ionicons name="search" size={22} color={COLORS.textHint} />
                 </TouchableOpacity>
 
-                <TouchableOpacity onPress={() => setIsWordWrap(!isWordWrap)} style={styles.iconButton}>
+                <TouchableOpacity onPress={() => setIsWordWrap(!isWordWrap)} accessibilityRole="button" accessibilityLabel="Word wrap" accessibilityState={{ checked: isWordWrap }} style={styles.iconButton}>
                     <Ionicons name={isWordWrap ? "document-text" : "code-slash"} size={22} color={COLORS.textHint} />
                 </TouchableOpacity>
 
                 <TouchableOpacity
                     onPress={handleSave}
+                    accessibilityRole="button"
+                    accessibilityLabel="Save"
+                    accessibilityState={{ disabled: isSaving || !hasUnsavedChanges, busy: isSaving }}
                     style={styles.saveButton}
                     disabled={isSaving || !hasUnsavedChanges}
                 >
@@ -277,37 +293,37 @@ export default function EditorScreen() {
 
             {/* Editor Toolbar */}
             <View style={styles.toolbar}>
-                <TouchableOpacity onPress={() => editorRef.current?.copySelection()} style={styles.toolbarButton}>
+                <TouchableOpacity onPress={() => editorRef.current?.copySelection()} accessibilityRole="button" accessibilityLabel="Copy" style={styles.toolbarButton}>
                     <Ionicons name="copy-outline" size={20} color={COLORS.text} />
                 </TouchableOpacity>
-                <TouchableOpacity onPress={() => editorRef.current?.cutSelection()} style={styles.toolbarButton}>
+                <TouchableOpacity onPress={() => editorRef.current?.cutSelection()} accessibilityRole="button" accessibilityLabel="Cut" style={styles.toolbarButton}>
                     <Ionicons name="cut-outline" size={20} color={COLORS.text} />
                 </TouchableOpacity>
-                <TouchableOpacity onPress={handlePaste} style={styles.toolbarButton}>
+                <TouchableOpacity onPress={handlePaste} accessibilityRole="button" accessibilityLabel="Paste" style={styles.toolbarButton}>
                     <Ionicons name="clipboard-outline" size={20} color={COLORS.text} />
                 </TouchableOpacity>
 
                 <View style={styles.toolbarDivider} />
 
-                <TouchableOpacity onPress={() => editorRef.current?.undo()} style={styles.toolbarButton}>
+                <TouchableOpacity onPress={() => editorRef.current?.undo()} accessibilityRole="button" accessibilityLabel="Undo" style={styles.toolbarButton}>
                     <Ionicons name="arrow-undo-outline" size={20} color={COLORS.text} />
                 </TouchableOpacity>
-                <TouchableOpacity onPress={() => editorRef.current?.redo()} style={styles.toolbarButton}>
+                <TouchableOpacity onPress={() => editorRef.current?.redo()} accessibilityRole="button" accessibilityLabel="Redo" style={styles.toolbarButton}>
                     <Ionicons name="arrow-redo-outline" size={20} color={COLORS.text} />
                 </TouchableOpacity>
 
                 <View style={styles.toolbarDivider} />
 
-                <TouchableOpacity onPress={() => editorRef.current?.moveCursorLeft()} style={styles.toolbarButton}>
+                <TouchableOpacity onPress={() => editorRef.current?.moveCursorLeft()} accessibilityRole="button" accessibilityLabel="Cursor left" style={styles.toolbarButton}>
                     <Ionicons name="arrow-back-outline" size={20} color={COLORS.text} />
                 </TouchableOpacity>
-                <TouchableOpacity onPress={() => editorRef.current?.moveCursorRight()} style={styles.toolbarButton}>
+                <TouchableOpacity onPress={() => editorRef.current?.moveCursorRight()} accessibilityRole="button" accessibilityLabel="Cursor right" style={styles.toolbarButton}>
                     <Ionicons name="arrow-forward-outline" size={20} color={COLORS.text} />
                 </TouchableOpacity>
 
                 <View style={styles.toolbarDivider} />
 
-                <TouchableOpacity onPress={handleBack} style={[styles.toolbarButton, styles.closeButton]}>
+                <TouchableOpacity onPress={handleBack} accessibilityRole="button" accessibilityLabel="Close" style={[styles.toolbarButton, styles.closeButton]}>
                     <Ionicons name="close" size={22} color={COLORS.text} />
                 </TouchableOpacity>
             </View>
@@ -329,7 +345,7 @@ export default function EditorScreen() {
                         isWordWrap={isWordWrap}
                         showLineNumbers={showLineNumbers}
                         isCodeFile={isCodeFile}
-                        onDirty={() => setHasUnsavedChanges(true)}
+                        onDirtyChange={setHasUnsavedChanges}
                         onSaveRequested={onSaveRequested}
                         onCopyContent={onCopyContent}
                         onWordWrapAutoDisabled={handleWordWrapAutoDisabled}

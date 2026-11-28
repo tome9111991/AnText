@@ -2,8 +2,13 @@ import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Animated, Easing, Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { normalizeIntentUrl } from '../src/intentUrl';
 import { pickFileAndRead, readFileFromUri } from '../src/storage';
 import { COLORS, FONTS, SIZES } from '../src/theme';
+
+// getInitialURL() keeps returning the launch intent for the whole app session. Without this flag,
+// every remount of the home screen (or Fast Refresh) would open the launch file again.
+let initialUrlHandled = false;
 
 export default function HomeScreen() {
     const router = useRouter();
@@ -40,19 +45,8 @@ export default function HomeScreen() {
         ).start();
 
         const handleUrl = async (url: string | null | undefined) => {
-            if (!url) return;
-
-            let targetUrl = url;
-            // File managers may trigger an intent that Expo intercepts and prepends with our app scheme
-            if (targetUrl.startsWith('antext://') && (targetUrl.includes('fileprovider') || targetUrl.includes('root/storage') || targetUrl.includes('.filemanager'))) {
-                targetUrl = targetUrl.replace('antext://', 'content://');
-            } else if (targetUrl.startsWith('antext://content/')) {
-                targetUrl = targetUrl.replace('antext://content/', 'content://');
-            } else if (targetUrl.startsWith('antext://file/')) {
-                targetUrl = targetUrl.replace('antext://file/', 'file://');
-            }
-
-            if (targetUrl.startsWith('content://') || targetUrl.startsWith('file://')) {
+            const targetUrl = normalizeIntentUrl(url);
+            if (targetUrl) {
                 setLoading(true);
                 try {
                     const fileData = await readFileFromUri(targetUrl);
@@ -73,7 +67,10 @@ export default function HomeScreen() {
             }
         };
 
-        Linking.getInitialURL().then(handleUrl);
+        if (!initialUrlHandled) {
+            initialUrlHandled = true;
+            Linking.getInitialURL().then(handleUrl);
+        }
 
         const subscription = Linking.addEventListener('url', (event) => {
             handleUrl(event.url);
@@ -82,6 +79,8 @@ export default function HomeScreen() {
         return () => {
             subscription.remove();
         };
+        // Runs once on mount: the animated values and the router are stable.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     const handleOpenFile = async () => {
@@ -99,7 +98,7 @@ export default function HomeScreen() {
                     }
                 });
             }
-        } catch (error) {
+        } catch {
             Alert.alert('Error', 'Could not open the file. Please try another one.');
         } finally {
             setLoading(false);
@@ -121,7 +120,7 @@ export default function HomeScreen() {
         <View style={styles.container}>
             <View style={styles.header}>
                 <Text style={styles.headerTitle}>AnText</Text>
-                <TouchableOpacity onPress={() => router.push('/settings')}>
+                <TouchableOpacity onPress={() => router.push('/settings')} accessibilityRole="button" accessibilityLabel="Settings">
                     <Ionicons name="settings-outline" size={28} color={COLORS.text} />
                 </TouchableOpacity>
             </View>
@@ -138,6 +137,8 @@ export default function HomeScreen() {
                     style={styles.openButton}
                     activeOpacity={0.8}
                     onPress={handleOpenFile}
+                    accessibilityRole="button"
+                    accessibilityLabel="Open File"
                     disabled={loading}
                 >
                     {loading ? (
@@ -155,6 +156,8 @@ export default function HomeScreen() {
                 style={styles.fab}
                 activeOpacity={0.8}
                 onPress={handleCreateNewFile}
+                accessibilityRole="button"
+                accessibilityLabel="New file"
             >
                 <Ionicons name="add" size={32} color={COLORS.background} />
             </TouchableOpacity>

@@ -12,7 +12,7 @@ export default function SettingsScreen() {
     return (
         <View style={styles.container}>
             <View style={styles.header}>
-                <TouchableOpacity onPress={() => router.back()} style={styles.backButton}>
+                <TouchableOpacity onPress={() => router.back()} accessibilityRole="button" accessibilityLabel="Back" style={styles.backButton}>
                     <Ionicons name="arrow-back" size={28} color={COLORS.text} />
                 </TouchableOpacity>
                 <Text style={styles.title}>Settings</Text>
@@ -26,6 +26,7 @@ export default function SettingsScreen() {
                         <Text style={styles.settingDescription}>Wrap text to the next line automatically when opening a file.</Text>
                     </View>
                     <Switch
+                        accessibilityLabel="Default Word Wrap"
                         value={settings.defaultWordWrap}
                         onValueChange={(value) => updateSetting('defaultWordWrap', value)}
                         trackColor={{ false: COLORS.surfaceHighlight, true: COLORS.primary }}
@@ -39,6 +40,7 @@ export default function SettingsScreen() {
                         <Text style={styles.settingDescription}>Show line numbers automatically when opening a file.</Text>
                     </View>
                     <Switch
+                        accessibilityLabel="Default Show Line Numbers"
                         value={settings.defaultShowLineNumbers}
                         onValueChange={(value) => updateSetting('defaultShowLineNumbers', value)}
                         trackColor={{ false: COLORS.surfaceHighlight, true: COLORS.primary }}

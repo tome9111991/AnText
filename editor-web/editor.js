@@ -160,6 +160,9 @@ let wordWrap = !!config.wordWrap;
 let showLineNumbers = !!config.lineNumbers;
 let lineSeparator = '\n';
 let isDirty = false;
+// Counts document changes. A save reports the version it captured, so edits made while
+// the save was still running keep the document marked as dirty (see window.markSaved).
+let docVersion = 0;
 let language; // resolved lazily, after the language bundle has run
 
 function getLanguage() {
@@ -206,9 +209,11 @@ function buildExtensions(highlight) {
         EditorView.contentAttributes.of({ autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false' }),
         editorTheme,
         EditorView.updateListener.of((update) => {
-            if (update.docChanged && !isDirty) {
+            if (!update.docChanged) return;
+            docVersion++;
+            if (!isDirty) {
                 isDirty = true;
-                post({ type: 'dirty' });
+                post({ type: 'dirty', dirty: true });
             }
         }),
     ];
@@ -240,7 +245,7 @@ function longestLine(text) {
 }
 
 // Send the document to React Native in chunks, without first building one huge string.
-function postDocument(kind) {
+function postDocument(kind, meta) {
     const doc = view.state.doc;
     const id = Date.now() + '-' + Math.random();
     const chunks = [];
@@ -256,7 +261,7 @@ function postDocument(kind) {
     }
     if (chunks.length === 0) chunks.push('');
     for (let i = 0; i < chunks.length; i++) {
-        post({ type: 'chunk', id, kind, index: i, total: chunks.length, data: chunks[i] });
+        post({ type: 'chunk', id, kind, meta, index: i, total: chunks.length, data: chunks[i] });
     }
 }
 
@@ -292,6 +297,7 @@ window.endContent = () => {
         extensions: buildExtensions(content.length <= MAX_HIGHLIGHT_SIZE),
     }));
     isDirty = false;
+    docVersion = 0;
     post({ type: 'contentLoaded' });
 };
 
@@ -308,14 +314,22 @@ window.setShowLineNumbers = (show) => {
 };
 
 window.requestSave = () => {
-    postDocument('save');
-    isDirty = false;
+    postDocument('save', { version: docVersion });
+};
+
+// Called by React Native once the content of `version` was written successfully.
+window.markSaved = (version) => {
+    isDirty = docVersion !== version;
+    post({ type: 'dirty', dirty: isDirty });
 };
 
 window.requestCopyAll = () => postDocument('copy');
 
 window.requestSelectionForCopy = () => {
-    post({ type: 'copy', content: selectedText() });
+    const text = selectedText();
+    // Without a selection, copying '' would wipe the clipboard.
+    if (!text) return;
+    post({ type: 'copy', content: text });
 };
 
 window.requestSelectionForCut = () => {

@@ -22,6 +22,7 @@ export const loadFileContentStr = async (uri) => {
         } catch (fsError) {
             console.warn("FileSystem read failed, trying fetch...", fsError);
             const response = await fetch(uri);
+            if (!response.ok) throw new Error(`Reading ${uri} failed with HTTP ${response.status}`);
             return await response.text();
         }
     } catch (error) {
@@ -65,7 +66,9 @@ export const readFileFromUri = async (uri) => {
             const parts = decoded.split('/');
             const lastPart = parts[parts.length - 1];
             if (lastPart) name = lastPart;
-        } catch (e) { }
+        } catch {
+            // Malformed escape sequence: keep the default name.
+        }
 
         const fileData = {
             uri: uri,
@@ -82,7 +85,7 @@ export const readFileFromUri = async (uri) => {
 };
 
 
-export const saveFileContent = async (uri, content, mimeType = 'text/plain') => {
+export const saveFileContent = async (uri, content, mimeType = 'text/plain', fileName = 'edited_file.txt') => {
     try {
         // 1. Storage Access Framework (SAF) is usually required on Android 11+ to overwrite user files outside app dir.
         // It requires getting a permission first if we haven't got it.
@@ -109,8 +112,8 @@ export const saveFileContent = async (uri, content, mimeType = 'text/plain') => 
             // Create a new file in the selected directory
             const newFileUri = await FileSystem.StorageAccessFramework.createFileAsync(
                 permissions.directoryUri,
-                'edited_file.txt',
-                mimeType
+                fileName || 'edited_file.txt',
+                mimeType || 'text/plain'
             );
 
             await FileSystem.writeAsStringAsync(newFileUri, content, {
