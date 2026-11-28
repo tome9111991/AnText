@@ -1,0 +1,121 @@
+// Bundles the CodeMirror 6 editor (editor-web/) into script strings that
+// EditorWebView.tsx inlines into the WebView's HTML:
+//   - CODE_MIRROR_CORE: the editor itself, always loaded
+//   - CODE_MIRROR_LANGUAGES[group]: one bundle per language group, loaded only for matching files
+//
+// Run after changing anything in editor-web/ or updating @codemirror packages:
+//   npm run build:editor
+import { build } from 'esbuild';
+import { writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const outFile = join(root, 'src', 'components', 'CodeMirrorBundle.ts');
+
+// Packages the core bundle exposes on window.__CM. Language bundles must use these
+// instances instead of their own copies (syntax tags, facets and node props are compared by identity).
+const SHARED = /^@codemirror\/(state|view|language|autocomplete)$|^@lezer\/(common|highlight|lr)$/;
+
+const sharedPlugin = {
+    name: 'shared-codemirror',
+    setup(b) {
+        b.onResolve({ filter: SHARED }, (args) => ({ path: args.path, namespace: 'cm-shared' }));
+        b.onLoad({ filter: /.*/, namespace: 'cm-shared' }, (args) => ({
+            contents: `module.exports = window.__CM[${JSON.stringify(args.path)}];`,
+            loader: 'js',
+        }));
+    },
+};
+
+// Each group's source exports a factory: (options) => LanguageSupport | Language.
+// Keep the group names in sync with src/components/editorLanguages.ts.
+const lang = (pkg, fn) => `import { ${fn} } from '${pkg}'; export default (o) => ${fn}(o);`;
+const LANGUAGE_GROUPS = {
+    javascript: lang('@codemirror/lang-javascript', 'javascript'),
+    json: lang('@codemirror/lang-json', 'json'),
+    python: lang('@codemirror/lang-python', 'python'),
+    html: lang('@codemirror/lang-html', 'html'),
+    css: lang('@codemirror/lang-css', 'css'),
+    markdown: lang('@codemirror/lang-markdown', 'markdown'),
+    xml: lang('@codemirror/lang-xml', 'xml'),
+    java: lang('@codemirror/lang-java', 'java'),
+    cpp: lang('@codemirror/lang-cpp', 'cpp'),
+    rust: lang('@codemirror/lang-rust', 'rust'),
+    go: lang('@codemirror/lang-go', 'go'),
+    php: lang('@codemirror/lang-php', 'php'),
+    sql: lang('@codemirror/lang-sql', 'sql'),
+    yaml: lang('@codemirror/lang-yaml', 'yaml'),
+    // Small CodeMirror 5 style modes, all in one bundle. options.mode picks one.
+    legacy: `
+        import { StreamLanguage } from '@codemirror/language';
+        import { csharp, dart, kotlin, scala } from '@codemirror/legacy-modes/mode/clike';
+        import { diff } from '@codemirror/legacy-modes/mode/diff';
+        import { dockerFile } from '@codemirror/legacy-modes/mode/dockerfile';
+        import { lua } from '@codemirror/legacy-modes/mode/lua';
+        import { powerShell } from '@codemirror/legacy-modes/mode/powershell';
+        import { properties } from '@codemirror/legacy-modes/mode/properties';
+        import { ruby } from '@codemirror/legacy-modes/mode/ruby';
+        import { shell } from '@codemirror/legacy-modes/mode/shell';
+        import { swift } from '@codemirror/legacy-modes/mode/swift';
+        import { toml } from '@codemirror/legacy-modes/mode/toml';
+        const modes = { csharp, dart, kotlin, scala, diff, dockerFile, lua, powerShell, properties, ruby, shell, swift, toml };
+        export default (o) => (modes[o.mode] ? StreamLanguage.define(modes[o.mode]) : null);
+    `,
+};
+
+const common = {
+    bundle: true,
+    minify: true,
+    format: 'iife',
+    target: ['chrome80'],
+    legalComments: 'none',
+    write: false,
+};
+
+function checkInlineSafe(name, code) {
+    // The bundles are placed inside inline <script> tags.
+    if (/<\/script/i.test(code)) {
+        throw new Error(`Bundle "${name}" contains "</script", which would break the inline script tag.`);
+    }
+    return code;
+}
+
+const core = await build({ ...common, entryPoints: [join(root, 'editor-web', 'editor.js')] });
+const coreCode = checkInlineSafe('core', core.outputFiles[0].text);
+
+const languages = {};
+for (const [group, source] of Object.entries(LANGUAGE_GROUPS)) {
+    // The virtual module 'entry' resolves to this group's source.
+    const entryPlugin = {
+        name: 'language-entry',
+        setup(b) {
+            b.onResolve({ filter: /^entry$/ }, () => ({ path: 'entry', namespace: 'lang-entry' }));
+            b.onLoad({ filter: /.*/, namespace: 'lang-entry' }, () => ({ contents: source, resolveDir: root, loader: 'js' }));
+        },
+    };
+    const result = await build({
+        ...common,
+        plugins: [sharedPlugin, entryPlugin],
+        stdin: {
+            contents: `import factory from 'entry';\n(window.__CM_LANGUAGES = window.__CM_LANGUAGES || {})[${JSON.stringify(group)}] = factory;`,
+            resolveDir: root,
+        },
+    });
+    languages[group] = checkInlineSafe(group, result.outputFiles[0].text);
+}
+
+let out = '// Generated by scripts/build-editor.mjs from editor-web/. Do not edit by hand.\n';
+out += '// Run `npm run build:editor` to regenerate.\n\n';
+out += `export const CODE_MIRROR_CORE = ${JSON.stringify(coreCode)};\n\n`;
+out += 'export const CODE_MIRROR_LANGUAGES: Record<string, string> = {\n';
+for (const [group, code] of Object.entries(languages)) {
+    out += `    ${group}: ${JSON.stringify(code)},\n`;
+}
+out += '};\n';
+writeFileSync(outFile, out);
+
+const kb = (s) => `${(s.length / 1024).toFixed(0)} KB`;
+console.log(`core: ${kb(coreCode)}`);
+for (const [group, code] of Object.entries(languages)) console.log(`${group}: ${kb(code)}`);
+console.log(`Wrote ${outFile}`);

@@ -41,13 +41,25 @@ You can then open the app via the **Expo Go** app on your smartphone (by scannin
 - **Language:** TypeScript / JavaScript
 - **Animations:** React Native Reanimated
 - **Icons:** Expo Vector Icons (Ionicons)
+- **Editor:** [CodeMirror 6](https://codemirror.net/) running in a WebView
 
 ## 📁 Project Structure
 
 - `/app`: Contains the screens (Home, Editor) and the root layout.
 - `/components`: Reusable UI elements such as the editor menu.
 - `/src`: Core logic for file access (`storage.js`) and the theme system.
+- `/editor-web`: Source of the CodeMirror 6 editor that runs inside the WebView.
 - `/hooks`: Custom hooks for color schemes.
+
+### Editor bundle
+
+The editor in `/editor-web` is bundled with esbuild into `src/components/CodeMirrorBundle.ts`
+(a core bundle plus one small bundle per language, only the one for the open file is loaded).
+After changing anything in `/editor-web` or updating `@codemirror/*` packages, rebuild it:
+
+```bash
+npm run build:editor
+```
 
 ## 📝 License
 

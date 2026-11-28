@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Animated, Easing, Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { pickFileAndRead, readFileFromUri } from '../src/storage';
 import { COLORS, FONTS, SIZES } from '../src/theme';
@@ -10,8 +10,8 @@ export default function HomeScreen() {
     const [loading, setLoading] = useState(false);
 
     // Animation Values
-    const fadeAnim = useRef(new Animated.Value(0)).current;
-    const pulseAnim = useRef(new Animated.Value(1)).current;
+    const [fadeAnim] = useState(() => new Animated.Value(0));
+    const [pulseAnim] = useState(() => new Animated.Value(1));
 
     useEffect(() => {
         // Fade in text
@@ -39,7 +39,7 @@ export default function HomeScreen() {
             ])
         ).start();
 
-        const handleUrl = async (url: string | null) => {
+        const handleUrl = async (url: string | null | undefined) => {
             if (!url) return;
 
             let targetUrl = url;

@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import EditorMenu from '../src/components/EditorMenu';
 import { EditorWebView, EditorWebViewRef } from '../src/components/EditorWebView';
+import { languageForFile } from '../src/components/editorLanguages';
 import { useSettings } from '../src/contexts/SettingsContext';
 import { getPendingFile, loadFileContentStr, saveFileContent, saveNewFileContent } from '../src/storage';
 import { COLORS, FONTS, SIZES } from '../src/theme';
@@ -21,7 +22,7 @@ export default function EditorScreen() {
 
     const { settings } = useSettings();
 
-    const [currentUri, setCurrentUri] = useState<string | null>(uri);
+    const [currentUri, setCurrentUri] = useState<string | null>(uri ?? null);
     const [initialContent, setInitialContent] = useState<string | undefined>(undefined);
     const [isLoading, setIsLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
@@ -32,10 +33,13 @@ export default function EditorScreen() {
 
     const editorRef = useRef<EditorWebViewRef>(null);
 
-    useEffect(() => {
+    // When the defaults change in the settings, apply them (adjusting state during render instead of in an effect).
+    const [appliedDefaults, setAppliedDefaults] = useState({ wrap: settings.defaultWordWrap, lines: settings.defaultShowLineNumbers });
+    if (appliedDefaults.wrap !== settings.defaultWordWrap || appliedDefaults.lines !== settings.defaultShowLineNumbers) {
+        setAppliedDefaults({ wrap: settings.defaultWordWrap, lines: settings.defaultShowLineNumbers });
         setIsWordWrap(settings.defaultWordWrap);
         setShowLineNumbers(settings.defaultShowLineNumbers);
-    }, [settings.defaultWordWrap, settings.defaultShowLineNumbers]);
+    }
 
     useEffect(() => {
         const loadFileContent = async () => {
@@ -63,7 +67,8 @@ export default function EditorScreen() {
         loadFileContent();
     }, [uri]);
 
-    const isCodeFile = name ? /\.(js|ts|jsx|tsx|py|json|md|html|css|java|c|cpp|cs|go|rs|php|rb|sh)$/i.test(name) : false;
+    // Code files (anything with syntax highlighting) use a monospace font.
+    const isCodeFile = languageForFile(name) !== null;
 
     // --- Actions ---
 
@@ -190,6 +195,16 @@ export default function EditorScreen() {
         }
     };
 
+    const handleWordWrapAutoDisabled = () => {
+        setIsWordWrap(false);
+        const msg = 'Word wrap turned off: this file has very long lines';
+        if (Platform.OS === 'android') {
+            ToastAndroid.show(msg, ToastAndroid.LONG);
+        } else {
+            Alert.alert('Word Wrap', msg);
+        }
+    };
+
     const handlePaste = async () => {
         const textToPaste = await Clipboard.getStringAsync();
         if (textToPaste) {
@@ -216,7 +231,7 @@ export default function EditorScreen() {
                 showLineNumbers={showLineNumbers}
                 onToggleLineNumbers={() => setShowLineNumbers(!showLineNumbers)}
                 onCopyAll={handleCopyAll}
-                onSelectAll={() => { /* Not needed, copyAll does the job */ }}
+                onSelectAll={() => editorRef.current?.selectAll()}
                 onReload={handleReloadFile}
                 onClear={handleClearAll}
                 onSettings={() => router.push('/settings')}
@@ -234,6 +249,10 @@ export default function EditorScreen() {
                     </Text>
                     {hasUnsavedChanges && <Text style={styles.unsavedIndicator}>*</Text>}
                 </View>
+
+                <TouchableOpacity onPress={() => editorRef.current?.toggleSearch()} style={styles.iconButton}>
+                    <Ionicons name="search" size={22} color={COLORS.textHint} />
+                </TouchableOpacity>
 
                 <TouchableOpacity onPress={() => setIsWordWrap(!isWordWrap)} style={styles.iconButton}>
                     <Ionicons name={isWordWrap ? "document-text" : "code-slash"} size={22} color={COLORS.textHint} />
@@ -306,12 +325,14 @@ export default function EditorScreen() {
                     <EditorWebView
                         ref={editorRef}
                         initialContent={initialContent}
+                        fileName={name}
                         isWordWrap={isWordWrap}
                         showLineNumbers={showLineNumbers}
                         isCodeFile={isCodeFile}
                         onDirty={() => setHasUnsavedChanges(true)}
                         onSaveRequested={onSaveRequested}
                         onCopyContent={onCopyContent}
+                        onWordWrapAutoDisabled={handleWordWrapAutoDisabled}
                     />
                 )}
             </KeyboardAvoidingView>
