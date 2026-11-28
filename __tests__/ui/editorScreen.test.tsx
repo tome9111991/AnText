@@ -1,0 +1,426 @@
+// UI tests for the editor screen: buttons, dialogs, saving and leaving the screen.
+// The CodeMirror WebView is replaced by a fake that plays the editor side (see tests/editor-web
+// for the real editor); the router and the file system are mocked.
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import * as Clipboard from 'expo-clipboard';
+import React from 'react';
+import { Alert, BackHandler, ToastAndroid } from 'react-native';
+
+import EditorScreen from '../../app/editor';
+import { SettingsContext } from '../../src/contexts/SettingsContext';
+import * as storage from '../../src/storage';
+
+// --- Mocks -----------------------------------------------------------------------
+
+// The document inside the fake editor.
+const mockDoc = { text: '', version: 0 };
+const mockEditor: { props: any; methods: Record<string, jest.Mock> } = { props: null, methods: {} };
+
+jest.mock('../../src/components/EditorWebView', () => {
+    const React = require('react');
+    const { View } = require('react-native');
+    const EditorWebView = React.forwardRef((props: any, ref: any) => {
+        mockEditor.props = props;
+        React.useImperativeHandle(ref, () => mockEditor.methods);
+        return React.createElement(View, { testID: 'editor-webview' });
+    });
+    return { EditorWebView };
+});
+
+// Leaving the screen goes through usePreventRemove, like in the real navigator:
+// the close button and the Android back button both end up here.
+const mockNav = { left: 0, prevent: false, onPrevent: undefined as undefined | ((e: { repeat: () => void }) => void) };
+const mockRouter = {
+    back: jest.fn(() => mockLeave()),
+    replace: jest.fn(() => mockLeave()),
+    push: jest.fn(),
+    canGoBack: jest.fn(() => true),
+};
+function mockLeave() {
+    const leave = () => { mockNav.left++; };
+    if (mockNav.prevent && mockNav.onPrevent) mockNav.onPrevent({ repeat: leave });
+    else leave();
+}
+let mockParams: Record<string, string> = {};
+
+jest.mock('expo-router', () => ({
+    useRouter: () => mockRouter,
+    useLocalSearchParams: () => mockParams,
+    usePreventRemove: (prevent: boolean, callback: any) => {
+        mockNav.prevent = prevent;
+        mockNav.onPrevent = callback;
+    },
+}));
+jest.mock('../../src/storage');
+jest.mock('expo-clipboard', () => ({ setStringAsync: jest.fn(), getStringAsync: jest.fn() }));
+jest.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
+jest.mock('@expo/vector-icons', () => ({ Ionicons: () => null }));
+
+const store = storage as jest.Mocked<typeof storage>;
+const clipboard = Clipboard as jest.Mocked<typeof Clipboard>;
+
+// --- Helpers ---------------------------------------------------------------------
+
+const EDITOR_METHODS = ['requestSave', 'markSaved', 'setContent', 'undo', 'redo', 'copyAll', 'selectAll', 'clear',
+    'moveCursorLeft', 'moveCursorRight', 'pasteText', 'copySelection', 'cutSelection', 'toggleSearch'];
+
+beforeEach(() => {
+    jest.clearAllMocks();
+    mockNav.left = 0;
+    mockParams = { uri: 'content://docs/notes.txt', name: 'notes.txt', mimeType: 'text/plain' };
+    mockDoc.text = '';
+    mockDoc.version = 0;
+
+    mockEditor.methods = Object.fromEntries(EDITOR_METHODS.map((name) => [name, jest.fn()]));
+    // Behave like editor-web/editor.js.
+    mockEditor.methods.requestSave.mockImplementation(() => mockEditor.props.onSaveRequested(mockDoc.text, mockDoc.version));
+    mockEditor.methods.markSaved.mockImplementation((version: number) => mockEditor.props.onDirtyChange(mockDoc.version !== version));
+    mockEditor.methods.setContent.mockImplementation((text: string) => { mockDoc.text = text; mockDoc.version = 0; });
+
+    store.getPendingFile.mockReturnValue(null);
+    store.loadFileContentStr.mockImplementation(async () => 'hello');
+    store.saveFileContent.mockResolvedValue(true);
+    store.saveNewFileContent.mockResolvedValue('content://dir/Untitled.txt');
+
+    jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    jest.spyOn(ToastAndroid, 'show').mockImplementation(() => {});
+    jest.spyOn(BackHandler, 'exitApp').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+async function renderEditor() {
+    await render(<EditorScreen />);
+    await screen.findByTestId('editor-webview');
+    mockDoc.text = mockEditor.props.initialContent;
+}
+
+/** The user types in the editor. */
+async function userTypes(text: string) {
+    await act(() => {
+        mockDoc.text += text;
+        mockDoc.version++;
+        mockEditor.props.onDirtyChange(true);
+    });
+}
+
+function lastAlert() {
+    const calls = (Alert.alert as jest.Mock).mock.calls;
+    expect(calls.length).toBeGreaterThan(0);
+    const [title, message, buttons] = calls[calls.length - 1];
+    return { title, message, buttons: (buttons ?? []) as { text: string; onPress?: () => void }[] };
+}
+
+/** Presses a button in the dialog that was shown last. */
+async function pressAlertButton(text: string) {
+    const button = lastAlert().buttons.find((b) => b.text === text);
+    expect(button).toBeDefined();
+    await act(async () => { await button!.onPress?.(); });
+}
+
+const isUnsaved = () => screen.queryByLabelText('Unsaved changes') !== null;
+
+// --- Tests -----------------------------------------------------------------------
+
+describe('opening a file', () => {
+    it('loads the file and shows its name', async () => {
+        await renderEditor();
+        expect(store.loadFileContentStr).toHaveBeenCalledWith('content://docs/notes.txt');
+        expect(mockEditor.props.initialContent).toBe('hello');
+        expect(screen.getByText('notes.txt')).toBeTruthy();
+        expect(isUnsaved()).toBe(false);
+    });
+
+    it('uses the pending file from the picker when there is one', async () => {
+        store.getPendingFile.mockReturnValue({ uri: 'content://picked/a%2Fb.txt', name: 'b.txt', mimeType: 'text/plain' });
+        await renderEditor();
+        expect(store.loadFileContentStr).toHaveBeenCalledWith('content://picked/a%2Fb.txt');
+    });
+
+    it('shows an error when the file cannot be read', async () => {
+        store.loadFileContentStr.mockRejectedValue(new Error('EACCES'));
+        await render(<EditorScreen />);
+        await waitFor(() => expect(Alert.alert).toHaveBeenCalledWith('Error', 'Could not load the file content.'));
+    });
+
+    it('does not read anything for a new file', async () => {
+        mockParams = { uri: 'new', name: 'Untitled.txt', mimeType: 'text/plain' };
+        await renderEditor();
+        expect(store.loadFileContentStr).not.toHaveBeenCalled();
+        expect(mockEditor.props.initialContent).toBe('');
+    });
+
+    it('shows an error screen without a file', async () => {
+        mockParams = {};
+        await render(<EditorScreen />);
+        expect(await screen.findByText('No file path provided.')).toBeTruthy();
+    });
+
+    it('uses a code font for code files only', async () => {
+        mockParams = { uri: 'content://x/a.py', name: 'a.py' };
+        await renderEditor();
+        expect(mockEditor.props.isCodeFile).toBe(true);
+    });
+});
+
+describe('saving', () => {
+    it('the save button does nothing until something changed', async () => {
+        await renderEditor();
+        await fireEvent.press(screen.getByLabelText('Save'));
+        expect(mockEditor.methods.requestSave).not.toHaveBeenCalled();
+    });
+
+    it('typing marks the file as unsaved; saving writes it and clears the mark', async () => {
+        await renderEditor();
+        await userTypes(' world');
+        expect(isUnsaved()).toBe(true);
+
+        await fireEvent.press(screen.getByLabelText('Save'));
+        await waitFor(() => expect(isUnsaved()).toBe(false));
+        expect(store.saveFileContent).toHaveBeenCalledWith('content://docs/notes.txt', 'hello world', 'text/plain', 'notes.txt');
+        expect(Alert.alert).toHaveBeenCalledWith('Success', 'File saved successfully!');
+    });
+
+    it('stays unsaved when the user keeps typing while the file is written', async () => {
+        let finishWrite!: (v: true) => void;
+        store.saveFileContent.mockImplementation(() => new Promise<true>((resolve) => { finishWrite = resolve; }));
+        await renderEditor();
+        await userTypes('1');
+
+        await fireEvent.press(screen.getByLabelText('Save'));
+        await userTypes('2');
+        await act(async () => { finishWrite(true); });
+
+        expect(isUnsaved()).toBe(true);
+    });
+
+    it('stays unsaved and shows an error when saving fails', async () => {
+        store.saveFileContent.mockRejectedValue(new Error('denied'));
+        await renderEditor();
+        await userTypes('x');
+
+        await fireEvent.press(screen.getByLabelText('Save'));
+        await waitFor(() => expect(lastAlert().title).toBe('Save Error'));
+        expect(isUnsaved()).toBe(true);
+    });
+
+    it('switches to the copy when the file had to be saved elsewhere', async () => {
+        store.saveFileContent.mockResolvedValueOnce('content://dir/notes.txt');
+        await renderEditor();
+        await userTypes('x');
+        await fireEvent.press(screen.getByLabelText('Save'));
+        await waitFor(() => expect(isUnsaved()).toBe(false));
+
+        await userTypes('y');
+        await fireEvent.press(screen.getByLabelText('Save'));
+        await waitFor(() => expect(store.saveFileContent).toHaveBeenCalledTimes(2));
+        expect(store.saveFileContent.mock.calls[1][0]).toBe('content://dir/notes.txt');
+    });
+
+    it('a new file is created on first save and overwritten afterwards', async () => {
+        mockParams = { uri: 'new', name: 'Untitled.txt', mimeType: 'text/plain' };
+        await renderEditor();
+        await userTypes('first');
+        await fireEvent.press(screen.getByLabelText('Save'));
+        await waitFor(() => expect(store.saveNewFileContent).toHaveBeenCalledWith('first', 'Untitled.txt', 'text/plain'));
+        await waitFor(() => expect(isUnsaved()).toBe(false));
+
+        await userTypes(' second');
+        await fireEvent.press(screen.getByLabelText('Save'));
+        await waitFor(() => expect(store.saveFileContent)
+            .toHaveBeenCalledWith('content://dir/Untitled.txt', 'first second', 'text/plain', 'Untitled.txt'));
+        expect(store.saveNewFileContent).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('leaving the editor', () => {
+    it('closes right away without unsaved changes', async () => {
+        await renderEditor();
+        await fireEvent.press(screen.getByLabelText('Close'));
+        expect(mockNav.left).toBe(1);
+        expect(Alert.alert).not.toHaveBeenCalled();
+    });
+
+    it('asks before discarding unsaved changes (close button)', async () => {
+        await renderEditor();
+        await userTypes('x');
+        await fireEvent.press(screen.getByLabelText('Close'));
+
+        expect(lastAlert().title).toBe('Unsaved Changes');
+        expect(mockNav.left).toBe(0);
+        await pressAlertButton('Cancel');
+        expect(mockNav.left).toBe(0);
+    });
+
+    it('asks before discarding unsaved changes (Android back button)', async () => {
+        await renderEditor();
+        await userTypes('x');
+        await act(() => mockLeave()); // what the navigator does on hardware back / back gesture
+
+        expect(lastAlert().title).toBe('Unsaved Changes');
+        await pressAlertButton('Discard');
+        expect(mockNav.left).toBe(1);
+    });
+
+    it('goes to the home screen when there is nothing to go back to', async () => {
+        mockRouter.canGoBack.mockReturnValueOnce(false);
+        await renderEditor();
+        await fireEvent.press(screen.getByLabelText('Close'));
+        expect(mockRouter.replace).toHaveBeenCalledWith('/');
+    });
+
+    it('does not prevent leaving after saving', async () => {
+        await renderEditor();
+        await userTypes('x');
+        await fireEvent.press(screen.getByLabelText('Save'));
+        await waitFor(() => expect(isUnsaved()).toBe(false));
+
+        await fireEvent.press(screen.getByLabelText('Close'));
+        expect(mockNav.left).toBe(1);
+    });
+});
+
+describe('toolbar', () => {
+    it.each([
+        ['Copy', 'copySelection'],
+        ['Cut', 'cutSelection'],
+        ['Undo', 'undo'],
+        ['Redo', 'redo'],
+        ['Cursor left', 'moveCursorLeft'],
+        ['Cursor right', 'moveCursorRight'],
+        ['Search', 'toggleSearch'],
+    ])('%s calls editor.%s', async (label, method) => {
+        await renderEditor();
+        await fireEvent.press(screen.getByLabelText(label));
+        expect(mockEditor.methods[method]).toHaveBeenCalledTimes(1);
+    });
+
+    it('paste inserts the clipboard text', async () => {
+        clipboard.getStringAsync.mockResolvedValue('from clipboard');
+        await renderEditor();
+        await fireEvent.press(screen.getByLabelText('Paste'));
+        await waitFor(() => expect(mockEditor.methods.pasteText).toHaveBeenCalledWith('from clipboard'));
+    });
+
+    it('paste does nothing with an empty clipboard', async () => {
+        clipboard.getStringAsync.mockResolvedValue('');
+        await renderEditor();
+        await act(async () => { await fireEvent.press(screen.getByLabelText('Paste')); });
+        expect(mockEditor.methods.pasteText).not.toHaveBeenCalled();
+    });
+
+    it('copied text from the editor goes to the clipboard', async () => {
+        await renderEditor();
+        await act(async () => { await mockEditor.props.onCopyContent('selected'); });
+        expect(clipboard.setStringAsync).toHaveBeenCalledWith('selected');
+    });
+
+    it('never writes an empty string to the clipboard', async () => {
+        await renderEditor();
+        await act(async () => { await mockEditor.props.onCopyContent(''); });
+        expect(clipboard.setStringAsync).not.toHaveBeenCalled();
+    });
+
+    it('word wrap button toggles wrapping', async () => {
+        await renderEditor();
+        expect(mockEditor.props.isWordWrap).toBe(true);
+        await fireEvent.press(screen.getByLabelText('Word wrap'));
+        expect(mockEditor.props.isWordWrap).toBe(false);
+        await fireEvent.press(screen.getByLabelText('Word wrap'));
+        expect(mockEditor.props.isWordWrap).toBe(true);
+    });
+
+    it('reflects word wrap being turned off for long lines', async () => {
+        await renderEditor();
+        await act(() => mockEditor.props.onWordWrapAutoDisabled());
+        expect(mockEditor.props.isWordWrap).toBe(false);
+        expect(ToastAndroid.show).toHaveBeenCalled();
+    });
+});
+
+describe('options menu', () => {
+    async function openMenu() {
+        await renderEditor();
+        await fireEvent.press(screen.getByLabelText('More options'));
+        await screen.findByText('Options');
+    }
+
+    it('toggles line numbers', async () => {
+        await openMenu();
+        expect(mockEditor.props.showLineNumbers).toBe(false);
+        await fireEvent.press(screen.getByText('Show Line Numbers'));
+        expect(mockEditor.props.showLineNumbers).toBe(true);
+        expect(screen.queryByText('Options')).toBeNull(); // menu closed
+    });
+
+    it('copy all and select all go to the editor', async () => {
+        await openMenu();
+        await fireEvent.press(screen.getByText('Copy All Text'));
+        await fireEvent.press(screen.getByLabelText('More options'));
+        await fireEvent.press(await screen.findByText('Select All'));
+        expect(mockEditor.methods.copyAll).toHaveBeenCalledTimes(1);
+        expect(mockEditor.methods.selectAll).toHaveBeenCalledTimes(1);
+    });
+
+    it('clear content asks first', async () => {
+        await openMenu();
+        await fireEvent.press(screen.getByText('Clear Content'));
+        expect(mockEditor.methods.clear).not.toHaveBeenCalled();
+        await pressAlertButton('Clear');
+        expect(mockEditor.methods.clear).toHaveBeenCalledTimes(1);
+    });
+
+    it('reload without changes reloads right away', async () => {
+        await openMenu();
+        store.loadFileContentStr.mockResolvedValue('fresh from disk');
+        await act(async () => { await fireEvent.press(screen.getByText('Reload File')); });
+        await waitFor(() => expect(mockEditor.methods.setContent).toHaveBeenCalledWith('fresh from disk'));
+        expect(Alert.alert).not.toHaveBeenCalled();
+    });
+
+    it('reload with unsaved changes asks, then discards them', async () => {
+        await renderEditor();
+        await userTypes('x');
+        await fireEvent.press(screen.getByLabelText('More options'));
+        store.loadFileContentStr.mockResolvedValue('fresh from disk');
+        await fireEvent.press(await screen.findByText('Reload File'));
+
+        expect(lastAlert().title).toBe('Reload File');
+        await pressAlertButton('Reload');
+        await waitFor(() => expect(mockEditor.methods.setContent).toHaveBeenCalledWith('fresh from disk'));
+        expect(isUnsaved()).toBe(false);
+    });
+
+    it('opens the settings', async () => {
+        await openMenu();
+        await fireEvent.press(screen.getByText('Settings'));
+        expect(mockRouter.push).toHaveBeenCalledWith('/settings');
+    });
+
+    it('exit asks first when there are unsaved changes', async () => {
+        await renderEditor();
+        await userTypes('x');
+        await fireEvent.press(screen.getByLabelText('More options'));
+        await fireEvent.press(await screen.findByText('Exit App'));
+        expect(BackHandler.exitApp).not.toHaveBeenCalled();
+        await pressAlertButton('Exit App');
+        expect(BackHandler.exitApp).toHaveBeenCalled();
+    });
+});
+
+describe('settings', () => {
+    it('uses the default word wrap and line numbers from the settings', async () => {
+        const value = {
+            settings: { defaultWordWrap: false, defaultShowLineNumbers: true },
+            updateSetting: jest.fn(),
+            isLoading: false,
+        };
+        await render(
+            <SettingsContext.Provider value={value}>
+                <EditorScreen />
+            </SettingsContext.Provider>
+        );
+        await screen.findByTestId('editor-webview');
+        expect(mockEditor.props.isWordWrap).toBe(false);
+        expect(mockEditor.props.showLineNumbers).toBe(true);
+    });
+});

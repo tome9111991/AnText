@@ -2,6 +2,8 @@
   "extends": "expo/tsconfig.base",
   "compilerOptions": {
     "strict": true,
+    // TypeScript 6 no longer loads @types/* automatically; Jest's globals are needed by __tests__/.
+    "types": ["jest"],
     "paths": {
       "@/*": [
         "./*"

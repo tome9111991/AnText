@@ -44,3 +44,7 @@ app-example
 
 # Gemini context
 GEMINI.md
+
+# test output
+/test-results/
+/playwright-report/
