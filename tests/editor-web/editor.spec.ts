@@ -1,6 +1,6 @@
 // Behaviour of the CodeMirror editor page (editor-web/editor.js) as React Native uses it.
 // Run with `npm run test:editor` (rebuilds the bundle first).
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 import { openEditor } from './harness';
 
@@ -84,6 +84,8 @@ test.describe('dirty state and saving', () => {
 
         await editor.select(1);
         await editor.page.keyboard.press('Enter');
+        // The key press can still be in flight; saving before it lands would miss the new line.
+        await expect.poll(() => editor.text()).toBe('a\n\nb\n');
         expect((await editor.save()).content).toBe('a\r\n\r\nb\r\n');
     });
 
@@ -247,6 +249,311 @@ test.describe('view settings', () => {
         await expect(page.locator('.cm-content')).not.toHaveClass(/cm-lineWrapping/);
         await editor.call('setWordWrap', true);
         await expect(page.locator('.cm-content')).toHaveClass(/cm-lineWrapping/);
+    });
+});
+
+test.describe('scrollbars', () => {
+    // Many long lines without word wrap: both scrollbars are needed.
+    const bigText = Array.from({ length: 400 }, (_, i) => `line ${i} ` + 'x'.repeat(400)).join('\n');
+    const scrollTop = (page: Page) => page.evaluate(() => (window as any).view.scrollDOM.scrollTop);
+    const PRIMARY = 'rgb(187, 134, 252)'; // COLORS.primary
+    const GREY = 'rgba(117, 117, 117, 0.85)'; // COLORS.textHint + D9
+    // Read once, without retrying: toHaveCSS would wait until the scroll fade is over.
+    const colorOf = (page: Page, selector: string) =>
+        page.evaluate((sel) => getComputedStyle(document.querySelector(sel)!).backgroundColor, selector);
+
+    test('shows a scrollbar over the text edge for each axis that overflows', async ({ page }) => {
+        const editor = await openEditor(page, { isWordWrap: false });
+        await editor.load('short');
+        await expect(page.locator('.scroll-thumb-v')).toBeHidden();
+        await expect(page.locator('.scroll-thumb-h')).toBeHidden();
+
+        await editor.load(bigText);
+        await expect(page.locator('.scroll-thumb-v')).toBeVisible();
+        await expect(page.locator('.scroll-thumb-h')).toBeVisible();
+        // The bars lie over the text, which keeps the full width and height.
+        const viewport = page.viewportSize()!;
+        const scroller = (await page.locator('.cm-scroller').boundingBox())!;
+        expect(scroller.width).toBeCloseTo(viewport.width, 0);
+        expect(scroller.height).toBeCloseTo(viewport.height, 0);
+        const vTrack = (await page.locator('.scroll-track-v').boundingBox())!;
+        const hTrack = (await page.locator('.scroll-track-h').boundingBox())!;
+        expect(vTrack.x + vTrack.width).toBeCloseTo(viewport.width, 0);
+        expect(vTrack.width).toBe(24);
+        expect(hTrack.y + hTrack.height).toBeCloseTo(viewport.height, 0);
+        expect(hTrack.height).toBe(24);
+        // The two tracks do not overlap in the corner.
+        expect(vTrack.y + vTrack.height).toBeLessThanOrEqual(hTrack.y + 0.5);
+
+        await editor.call('setWordWrap', true);
+        await expect(page.locator('.scroll-thumb-h')).toBeHidden();
+        await expect(page.locator('.scroll-thumb-v')).toBeVisible();
+    });
+
+    test('fills the corner, so that the tracks reach the screen edge', async ({ page }) => {
+        const editor = await openEditor(page, { isWordWrap: false });
+        await editor.load(bigText);
+        const corner = page.locator('.scroll-corner');
+        await expect(corner).toBeVisible();
+        const box = (await corner.boundingBox())!;
+        const vTrack = (await page.locator('.scroll-track-v').boundingBox())!;
+        const hTrack = (await page.locator('.scroll-track-h').boundingBox())!;
+        // Exactly below the vertical track and right of the horizontal one: one closed L.
+        expect(box.x).toBeCloseTo(vTrack.x, 0);
+        expect(box.y).toBeCloseTo(vTrack.y + vTrack.height, 0);
+        expect(box.x).toBeCloseTo(hTrack.x + hTrack.width, 0);
+        expect(box.y).toBeCloseTo(hTrack.y, 0);
+        await expect(corner).toHaveCSS('pointer-events', 'none');
+
+        const trackColor = 'rgba(255, 255, 255, 0.06)';
+        const transparent = 'rgba(0, 0, 0, 0)';
+        // Only one direction scrolls: that track plus the corner, down to the screen edge.
+        await page.evaluate(() => { (window as any).view.scrollDOM.scrollTop = 500; });
+        await expect(page.locator('.scroll-track-v')).toHaveCSS('background-color', trackColor);
+        await expect(corner).toHaveCSS('background-color', trackColor);
+        await expect(page.locator('.scroll-track-h')).toHaveCSS('background-color', transparent);
+        await expect(corner).not.toHaveClass(/is-visible/, { timeout: 3000 });
+
+        await page.evaluate(() => { (window as any).view.scrollDOM.scrollLeft = 500; });
+        await expect(page.locator('.scroll-track-h')).toHaveCSS('background-color', trackColor);
+        await expect(corner).toHaveCSS('background-color', trackColor);
+        await expect(page.locator('.scroll-track-v')).toHaveCSS('background-color', transparent);
+
+        // Diagonal: both tracks and the corner, in the same colour.
+        await page.evaluate(() => (window as any).view.scrollDOM.scrollBy(200, 200));
+        await expect(page.locator('.scroll-track-v')).toHaveCSS('background-color', trackColor);
+        await expect(page.locator('.scroll-track-h')).toHaveCSS('background-color', trackColor);
+        await expect(corner).toHaveCSS('background-color', trackColor);
+        await expect(corner).not.toHaveClass(/is-visible/, { timeout: 3000 });
+        await expect(corner).toHaveCSS('background-color', transparent);
+
+        // Only one bar left: no corner.
+        await editor.call('setWordWrap', true);
+        await expect(corner).toBeHidden();
+    });
+
+    test('dragging the thumb scrolls and colours it only while held', async ({ page }) => {
+        const editor = await openEditor(page, { isWordWrap: false });
+        await editor.load(bigText);
+        const thumb = page.locator('.scroll-thumb-v');
+        await expect(thumb).toBeVisible();
+        const box = (await thumb.boundingBox())!;
+
+        // Grabbable while faded out, without scrolling first.
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        expect(await colorOf(page, '.scroll-thumb-v')).toBe(PRIMARY);
+        await page.mouse.move(box.x + box.width / 2, box.y + 300, { steps: 5 });
+        expect(await scrollTop(page)).toBeGreaterThan(0);
+        // Scrolling while dragging must not turn it grey.
+        expect(await colorOf(page, '.scroll-thumb-v')).toBe(PRIMARY);
+        // Held still for longer than the fade: stays visible and coloured.
+        await page.waitForTimeout(1200);
+        expect(await colorOf(page, '.scroll-thumb-v')).toBe(PRIMARY);
+        await page.mouse.up();
+
+        await expect(thumb).not.toHaveClass(/is-dragging/);
+        await expect(thumb).not.toHaveCSS('background-color', PRIMARY);
+        // The thumb follows the scroll position.
+        expect((await thumb.boundingBox())!.y).toBeGreaterThan(box.y);
+    });
+
+    test('a touch drag colours the thumb and scrolls', async ({ page }) => {
+        const editor = await openEditor(page, { isWordWrap: false });
+        await editor.load(bigText);
+        const thumb = page.locator('.scroll-thumb-v');
+        await expect(thumb).toBeVisible();
+        const box = (await thumb.boundingBox())!;
+        const x = box.x + box.width / 2;
+        const touch = (type: string, y: number) => thumb.dispatchEvent(type, {
+            pointerId: 7, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y, bubbles: true,
+        });
+
+        await touch('pointerdown', box.y + 10);
+        expect(await colorOf(page, '.scroll-thumb-v')).toBe(PRIMARY);
+        await touch('pointermove', box.y + 200);
+        expect(await scrollTop(page)).toBeGreaterThan(0);
+        expect(await colorOf(page, '.scroll-thumb-v')).toBe(PRIMARY);
+        await touch('pointerup', box.y + 200);
+        await expect(thumb).not.toHaveClass(/is-dragging/);
+    });
+
+    test('a cancelled touch does not leave the thumb coloured', async ({ page }) => {
+        const editor = await openEditor(page, { isWordWrap: false });
+        await editor.load(bigText);
+        const thumb = page.locator('.scroll-thumb-h');
+        await expect(thumb).toBeVisible();
+        const box = (await thumb.boundingBox())!;
+
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        await expect(thumb).toHaveClass(/is-dragging/);
+        // What Android sends when the system takes over the gesture.
+        await thumb.dispatchEvent('pointercancel', { pointerId: 1, pointerType: 'mouse' });
+        await expect(thumb).not.toHaveClass(/is-dragging/);
+        await page.mouse.up();
+
+        // Losing focus mid-drag ends it as well.
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        await expect(thumb).toHaveClass(/is-dragging/);
+        await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+        await expect(thumb).not.toHaveClass(/is-dragging/);
+        await page.mouse.up();
+    });
+
+    test('tapping the track beside the thumb scrolls by a page', async ({ page }) => {
+        const editor = await openEditor(page, { isWordWrap: false });
+        await editor.load(bigText);
+        const track = page.locator('.scroll-track-v');
+        const box = (await track.boundingBox())!;
+        // Sent to the track directly: a real tap only reaches it while it is visible, which
+        // 'scrolling fades the thumb in and out again' checks.
+        const tap = (y: number) => track.dispatchEvent('pointerdown', {
+            pointerId: 3, pointerType: 'touch', isPrimary: true, button: 0, clientX: box.x + 12, clientY: y,
+        });
+        await tap(box.y + box.height - 10);
+        await expect.poll(() => scrollTop(page)).toBeGreaterThan(box.height / 2);
+        const after = await scrollTop(page);
+        await tap(box.y + 5);
+        await expect.poll(() => scrollTop(page)).toBeLessThan(after);
+    });
+
+    // A finger on the text: touch events on the scroller, with the scrolling done as the browser would.
+    const finger = (page: Page, type: 'touchstart' | 'touchend' | 'touchcancel') => page.evaluate((t) => {
+        const target = (window as any).view.scrollDOM as HTMLElement;
+        const touch = new Touch({ identifier: 1, target, clientX: 100, clientY: 300 });
+        const down = t === 'touchstart';
+        target.dispatchEvent(new TouchEvent(t, {
+            bubbles: true, touches: down ? [touch] : [], targetTouches: down ? [touch] : [], changedTouches: [touch],
+        }));
+    }, type);
+    const scrollBy = async (page: Page, top: number, left: number) => {
+        await page.evaluate(([t, l]) => (window as any).view.scrollDOM.scrollBy(l, t), [top, left]);
+        // The scroll event fires with the next frame.
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+    };
+
+    test('scrolling with a finger on the text colours the bar of that direction', async ({ page }) => {
+        const editor = await openEditor(page, { isWordWrap: false });
+        await editor.load(bigText);
+
+        await finger(page, 'touchstart');
+        await scrollBy(page, 300, 0);
+        expect(await colorOf(page, '.scroll-thumb-v')).toBe(PRIMARY);
+        expect(await colorOf(page, '.scroll-thumb-h')).not.toBe(PRIMARY);
+        // Held still for longer than the fade: stays visible and coloured.
+        await page.waitForTimeout(1200);
+        expect(await colorOf(page, '.scroll-thumb-v')).toBe(PRIMARY);
+
+        await finger(page, 'touchend');
+        // Fades from the primary colour back to grey.
+        await expect(page.locator('.scroll-thumb.is-panning')).toHaveCount(0);
+        // Still moving after the finger was lifted (fling): grey, not coloured.
+        await scrollBy(page, 300, 0);
+        expect(await colorOf(page, '.scroll-thumb-v')).not.toBe(PRIMARY);
+        await expect(page.locator('.scroll-thumb-v')).toHaveCSS('background-color', GREY);
+
+        await finger(page, 'touchstart');
+        await scrollBy(page, 0, 200);
+        expect(await colorOf(page, '.scroll-thumb-h')).toBe(PRIMARY);
+        expect(await colorOf(page, '.scroll-thumb-v')).not.toBe(PRIMARY);
+        await finger(page, 'touchend');
+        await expect(page.locator('.scroll-thumb.is-panning')).toHaveCount(0);
+    });
+
+    test('a cancelled touch on the text does not leave a bar coloured', async ({ page }) => {
+        const editor = await openEditor(page, { isWordWrap: false });
+        await editor.load(bigText);
+        await finger(page, 'touchstart');
+        await scrollBy(page, 200, 200);
+        expect(await colorOf(page, '.scroll-thumb-v')).toBe(PRIMARY);
+        expect(await colorOf(page, '.scroll-thumb-h')).toBe(PRIMARY);
+        await finger(page, 'touchcancel');
+        await expect(page.locator('.scroll-thumb.is-panning')).toHaveCount(0);
+
+        // Losing focus ends it as well.
+        await finger(page, 'touchstart');
+        await scrollBy(page, 200, 0);
+        await expect(page.locator('.scroll-thumb-v')).toHaveClass(/is-panning/);
+        await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+        await expect(page.locator('.scroll-thumb.is-panning')).toHaveCount(0);
+    });
+
+    test('lifting the text finger ends the colour while another finger rests on a thumb', async ({ page }) => {
+        const editor = await openEditor(page, { isWordWrap: false });
+        await editor.load(bigText);
+        await finger(page, 'touchstart');
+        await scrollBy(page, 200, 0);
+        await expect(page.locator('.scroll-thumb-v')).toHaveClass(/is-panning/);
+
+        // The text finger goes up; a second finger is still on the horizontal thumb. Its own
+        // touchend would go to the thumb, so the scroller never hears about it.
+        await page.evaluate(() => {
+            const scroller = (window as any).view.scrollDOM as HTMLElement;
+            const thumb = document.querySelector('.scroll-thumb-h')!;
+            const lifted = new Touch({ identifier: 1, target: scroller, clientX: 100, clientY: 300 });
+            const resting = new Touch({ identifier: 2, target: thumb, clientX: 50, clientY: 800 });
+            scroller.dispatchEvent(new TouchEvent('touchend', {
+                bubbles: true, touches: [resting], targetTouches: [], changedTouches: [lifted],
+            }));
+        });
+        await expect(page.locator('.scroll-thumb.is-panning')).toHaveCount(0);
+        // Scrolling now (e.g. a fling) stays grey.
+        await scrollBy(page, 200, 0);
+        await expect(page.locator('.scroll-thumb.is-panning')).toHaveCount(0);
+    });
+
+    test('scrolling without a finger on the text keeps the bars grey', async ({ page }) => {
+        const editor = await openEditor(page, { isWordWrap: false });
+        await editor.load(bigText);
+        await scrollBy(page, 300, 100);
+        expect(await colorOf(page, '.scroll-thumb-v')).not.toBe(PRIMARY);
+        expect(await colorOf(page, '.scroll-thumb-h')).not.toBe(PRIMARY);
+        await expect(page.locator('.scroll-thumb-v')).toHaveCSS('background-color', GREY);
+        await expect(page.locator('.scroll-thumb-h')).toHaveCSS('background-color', GREY);
+    });
+
+    test('only the bar of the scrolling direction fades in', async ({ page }) => {
+        const editor = await openEditor(page, { isWordWrap: false });
+        await editor.load(bigText);
+        const vTrack = page.locator('.scroll-track-v');
+        const hTrack = page.locator('.scroll-track-h');
+
+        await scrollBy(page, 300, 0);
+        await expect(vTrack).toHaveClass(/is-visible/);
+        await expect(hTrack).not.toHaveClass(/is-visible/);
+        await expect(page.locator('.scroll-thumb-h')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+        await expect(vTrack).not.toHaveClass(/is-visible/, { timeout: 3000 });
+
+        await scrollBy(page, 0, 300);
+        await expect(hTrack).toHaveClass(/is-visible/);
+        await expect(vTrack).not.toHaveClass(/is-visible/);
+        await expect(hTrack).not.toHaveClass(/is-visible/, { timeout: 3000 });
+
+        // Going diagonal brings in the other bar as well.
+        await scrollBy(page, 300, 0);
+        await scrollBy(page, 100, 100);
+        await expect(vTrack).toHaveClass(/is-visible/);
+        await expect(hTrack).toHaveClass(/is-visible/);
+    });
+
+    test('scrolling fades the thumb in and out again', async ({ page }) => {
+        const editor = await openEditor(page, { isWordWrap: false });
+        await editor.load(bigText);
+        const thumb = page.locator('.scroll-thumb-v');
+        const track = page.locator('.scroll-track-v');
+        await page.evaluate(() => { (window as any).view.scrollDOM.scrollTop = 500; });
+        await expect(track).toHaveClass(/is-visible/);
+        await expect(thumb).toHaveCSS('background-color', GREY);
+        await expect(track).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+        await expect(track).not.toHaveClass(/is-visible/, { timeout: 3000 });
+        // Track and thumb fade out together; the track then lets taps through to the text.
+        await expect(thumb).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+        await expect(track).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+        await expect(track).toHaveCSS('pointer-events', 'none');
+        await expect(thumb).toHaveCSS('pointer-events', 'auto');
     });
 });
 

@@ -77,25 +77,44 @@ export function buildEditorHtml(options: EditorHtmlOptions): string {
             overflow: hidden;
             overscroll-behavior: none;
         }
-        /* Large scrollbar thumb that is easy to grab with a finger, visible while scrolling */
-        ::-webkit-scrollbar { width: 24px; height: 24px; }
-        ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
-        ::-webkit-scrollbar-thumb {
+        /* Scrollbars are drawn by editor.js (.scroll-track / .scroll-thumb / .scroll-corner) on top
+           of the text; each bar fades in (.is-visible) while its direction scrolls. The native
+           ones are hidden (on touch their :active state got stuck). */
+        ::-webkit-scrollbar { display: none; }
+        .cm-scroller { scrollbar-width: none; }
+        .scroll-track, .scroll-corner {
+            position: fixed;
+            z-index: 300;
             background-color: transparent;
+            transition: background-color 0.3s ease;
+            touch-action: none;
+            -webkit-tap-highlight-color: transparent;
+            -webkit-user-select: none;
+            user-select: none;
+        }
+        .scroll-corner { pointer-events: none; }
+        .scroll-track.is-hidden, .scroll-corner.is-hidden { display: none; }
+        .scroll-track.is-visible, .scroll-corner.is-visible { background-color: rgba(255, 255, 255, 0.06); }
+        /* A faded-out track lets taps through to the text; only the thumb stays grabbable. */
+        .scroll-track:not(.is-visible) { pointer-events: none; }
+        .scroll-thumb {
+            position: absolute;
+            left: 0;
+            top: 0;
+            box-sizing: border-box;
             border-radius: 12px;
             border: 6px solid transparent;
             background-clip: padding-box;
-            min-height: 44px;
-            min-width: 44px;
+            background-color: transparent;
             transition: background-color 0.3s ease;
+            touch-action: none;
+            pointer-events: auto;
         }
-        body.is-scrolling ::-webkit-scrollbar-thumb,
-        ::-webkit-scrollbar-thumb:hover {
-            background-color: ${COLORS.textHint}D9;
-        }
-        ::-webkit-scrollbar-thumb:active {
-            background-color: ${COLORS.primary} !important;
-        }
+        .scroll-track.is-visible .scroll-thumb { background-color: ${COLORS.textHint}D9; }
+        /* Dragged, or the direction a finger on the text is scrolling. Must out-rank the rule
+           above, since the bar stays .is-visible meanwhile. */
+        body .scroll-track .scroll-thumb.is-dragging,
+        body .scroll-track .scroll-thumb.is-panning { background-color: ${COLORS.primary}; transition: none; }
     </style>
 </head>
 <body>
