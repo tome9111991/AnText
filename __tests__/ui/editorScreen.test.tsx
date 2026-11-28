@@ -80,8 +80,9 @@ beforeEach(() => {
 
     store.getPendingFile.mockReturnValue(null);
     store.loadFile.mockImplementation(async () => ({ text: 'hello', encoding: 'utf-8' }));
-    store.saveFileContent.mockResolvedValue(true);
-    store.saveNewFileContent.mockResolvedValue('content://dir/Untitled.txt');
+    // Written in place, under the same URI and name.
+    store.saveFileContent.mockImplementation(async (uri: string, _content: string, name?: string) => ({ uri, name: name ?? '' }));
+    store.saveNewFileContent.mockResolvedValue({ uri: 'content://dir/Untitled.txt', name: 'Untitled.txt' });
 
     jest.spyOn(Alert, 'alert').mockImplementation(() => {});
     jest.spyOn(ToastAndroid, 'show').mockImplementation(() => {});
@@ -177,19 +178,20 @@ describe('saving', () => {
 
         await fireEvent.press(screen.getByLabelText('Save'));
         await waitFor(() => expect(isUnsaved()).toBe(false));
-        expect(store.saveFileContent).toHaveBeenCalledWith('content://docs/notes.txt', 'hello world', 'text/plain', 'notes.txt', 'utf-8');
+        expect(store.saveFileContent).toHaveBeenCalledWith('content://docs/notes.txt', 'hello world', 'notes.txt', 'utf-8');
         expect(Alert.alert).toHaveBeenCalledWith('Success', 'File saved successfully!');
     });
 
     it('stays unsaved when the user keeps typing while the file is written', async () => {
-        let finishWrite!: (v: true) => void;
-        store.saveFileContent.mockImplementation(() => new Promise<true>((resolve) => { finishWrite = resolve; }));
+        type Saved = { uri: string; name: string };
+        let finishWrite!: (v: Saved) => void;
+        store.saveFileContent.mockImplementation(() => new Promise<Saved>((resolve) => { finishWrite = resolve; }));
         await renderEditor();
         await userTypes('1');
 
         await fireEvent.press(screen.getByLabelText('Save'));
         await userTypes('2');
-        await act(async () => { finishWrite(true); });
+        await act(async () => { finishWrite({ uri: 'content://docs/notes.txt', name: 'notes.txt' }); });
 
         expect(isUnsaved()).toBe(true);
     });
@@ -205,7 +207,7 @@ describe('saving', () => {
     });
 
     it('switches to the copy when the file had to be saved elsewhere', async () => {
-        store.saveFileContent.mockResolvedValueOnce('content://dir/notes.txt');
+        store.saveFileContent.mockResolvedValueOnce({ uri: 'content://dir/notes.txt', name: 'notes.txt' });
         await renderEditor();
         await userTypes('x');
         await fireEvent.press(screen.getByLabelText('Save'));
@@ -222,14 +224,40 @@ describe('saving', () => {
         await renderEditor();
         await userTypes('first');
         await fireEvent.press(screen.getByLabelText('Save'));
-        await waitFor(() => expect(store.saveNewFileContent).toHaveBeenCalledWith('first', 'Untitled.txt', 'text/plain', 'utf-8'));
+        await waitFor(() => expect(store.saveNewFileContent).toHaveBeenCalledWith('first', 'Untitled.txt', 'utf-8'));
         await waitFor(() => expect(isUnsaved()).toBe(false));
+        expect(Alert.alert).toHaveBeenCalledWith('Success', 'File created and saved successfully!');
 
         await userTypes(' second');
         await fireEvent.press(screen.getByLabelText('Save'));
         await waitFor(() => expect(store.saveFileContent)
-            .toHaveBeenCalledWith('content://dir/Untitled.txt', 'first second', 'text/plain', 'Untitled.txt', 'utf-8'));
+            .toHaveBeenCalledWith('content://dir/Untitled.txt', 'first second', 'Untitled.txt', 'utf-8'));
         expect(store.saveNewFileContent).toHaveBeenCalledTimes(1);
+    });
+
+    it('a new file takes the name it was given in the save dialog', async () => {
+        mockParams = { uri: 'new', name: 'Untitled.txt', mimeType: 'text/plain' };
+        store.saveNewFileContent.mockResolvedValue({ uri: 'content://dir/script.py', name: 'script.py' });
+        await renderEditor();
+        await userTypes('print(1)');
+        await fireEvent.press(screen.getByLabelText('Save'));
+
+        expect(await screen.findByText('script.py')).toBeTruthy();
+        expect(screen.queryByText('Untitled.txt')).toBeNull();
+        expect(mockEditor.props.fileName).toBe('script.py'); // syntax highlighting follows the name
+    });
+
+    it('cancelling the save dialog keeps the changes and shows no error', async () => {
+        mockParams = { uri: 'new', name: 'Untitled.txt', mimeType: 'text/plain' };
+        store.saveNewFileContent.mockResolvedValue(null);
+        await renderEditor();
+        await userTypes('x');
+        await fireEvent.press(screen.getByLabelText('Save'));
+
+        await waitFor(() => expect(store.saveNewFileContent).toHaveBeenCalled());
+        expect(isUnsaved()).toBe(true);
+        expect(Alert.alert).not.toHaveBeenCalled();
+        expect(screen.getByLabelText('Save')).toBeEnabled();
     });
 });
 
@@ -274,7 +302,7 @@ describe('encodings', () => {
         await userTypes('!');
         await fireEvent.press(screen.getByLabelText('Save'));
         await waitFor(() => expect(store.saveFileContent)
-            .toHaveBeenCalledWith('content://docs/notes.txt', 'Grüße!', 'text/plain', 'notes.txt', 'windows-1252'));
+            .toHaveBeenCalledWith('content://docs/notes.txt', 'Grüße!', 'notes.txt', 'windows-1252'));
     });
 
     it('offers UTF-8 when the encoding cannot store a character; cancel keeps the changes', async () => {
@@ -301,12 +329,12 @@ describe('encodings', () => {
 
         await pressAlertButton('Save as UTF-8');
         await waitFor(() => expect(isUnsaved()).toBe(false));
-        expect(store.saveFileContent).toHaveBeenLastCalledWith('content://docs/notes.txt', 'a→', 'text/plain', 'notes.txt', 'utf-8');
+        expect(store.saveFileContent).toHaveBeenLastCalledWith('content://docs/notes.txt', 'a→', 'notes.txt', 'utf-8');
 
         await userTypes('b');
         await fireEvent.press(screen.getByLabelText('Save'));
         await waitFor(() => expect(store.saveFileContent).toHaveBeenCalledTimes(3));
-        expect(store.saveFileContent.mock.calls[2][4]).toBe('utf-8');
+        expect(store.saveFileContent.mock.calls[2][3]).toBe('utf-8');
     });
 
     it('reload picks up the encoding the file has now', async () => {
@@ -316,7 +344,7 @@ describe('encodings', () => {
         await act(async () => { await fireEvent.press(screen.getByText('Reload File')); });
         await userTypes('!');
         await fireEvent.press(screen.getByLabelText('Save'));
-        await waitFor(() => expect(store.saveFileContent.mock.calls[0][4]).toBe('utf-16le'));
+        await waitFor(() => expect(store.saveFileContent.mock.calls[0][3]).toBe('utf-16le'));
     });
 });
 

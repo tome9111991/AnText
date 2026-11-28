@@ -21,12 +21,19 @@ export default function EditorScreen() {
     const params = useLocalSearchParams();
     const insets = useSafeAreaInsets();
     const uri = Array.isArray(params.uri) ? params.uri[0] : params.uri;
-    const name = Array.isArray(params.name) ? params.name[0] : params.name;
-    const mimeType = Array.isArray(params.mimeType) ? params.mimeType[0] : params.mimeType;
+    const nameParam = Array.isArray(params.name) ? params.name[0] : params.name;
 
     const { settings } = useSettings();
 
     const [currentUri, setCurrentUri] = useState<string | null>(uri ?? null);
+    // Changes when a new file is named in the save dialog.
+    const [name, setName] = useState(nameParam);
+    // Another file opened in this screen (router.replace can keep it mounted): take its name.
+    const [appliedNameParam, setAppliedNameParam] = useState(nameParam);
+    if (appliedNameParam !== nameParam) {
+        setAppliedNameParam(nameParam);
+        setName(nameParam);
+    }
     const [initialContent, setInitialContent] = useState<string | undefined>(undefined);
     const [isLoading, setIsLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
@@ -105,23 +112,19 @@ export default function EditorScreen() {
 
     const onSaveRequested = async (contentToSave: string, version: number, saveEncoding = encoding) => {
         try {
-            if (currentUri === 'new' || !currentUri) {
-                const newUri = await saveNewFileContent(contentToSave, name || 'Untitled.txt', mimeType || 'text/plain', saveEncoding);
-                if (newUri) {
-                    setCurrentUri(newUri);
-                    // The editor reports back whether there were further edits during the save.
-                    editorRef.current?.markSaved(version);
-                    Alert.alert('Success', 'File created and saved successfully!');
-                }
-            } else {
-                const newUri = await saveFileContent(currentUri, contentToSave, mimeType, name, saveEncoding);
-                if (newUri && typeof newUri === 'string' && newUri !== currentUri) {
-                    setCurrentUri(newUri);
-                }
-                editorRef.current?.markSaved(version);
-                Alert.alert('Success', 'File saved successfully!');
-            }
+            const isNewFile = currentUri === 'new' || !currentUri;
+            const saved = isNewFile
+                ? await saveNewFileContent(contentToSave, name || 'Untitled.txt', saveEncoding)
+                : await saveFileContent(currentUri, contentToSave, name, saveEncoding);
+            // The user cancelled the save dialog: nothing was written, the changes stay unsaved.
+            if (!saved) return;
+            // A new file (or a copy of a read-only one) lives at a new URI, under the name it got.
+            setCurrentUri(saved.uri);
+            setName(saved.name);
+            // The editor reports back whether there were further edits during the save.
+            editorRef.current?.markSaved(version);
             setEncoding(saveEncoding);
+            Alert.alert('Success', isNewFile ? 'File created and saved successfully!' : 'File saved successfully!');
         } catch (error) {
             if (error instanceof UnencodableTextError) {
                 // Nothing was written. Offer UTF-8, which can store every character.

@@ -1,6 +1,7 @@
 import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File, FileMode } from 'expo-file-system';
 
+import { createDocumentAsync, isSaveDialogAvailable } from '../modules/save-document';
 import { BinaryFileError, decodeText, detectEncoding, encodeText, looksBinary } from './textEncoding';
 
 let PendingFile = null;
@@ -116,31 +117,39 @@ const writeBytes = async (uri, bytes) => {
     }
 };
 
-// Lets the user pick a folder (Storage Access Framework) and creates the file there.
-const createFileInPickedFolder = async (fileName, mimeType) => {
+// Asks the user where to save and creates the (empty) file there: { uri, name }, or null when the
+// user cancels. The name can differ from fileName: the user may rename the file in the dialog.
+const createFileForSaving = async (fileName) => {
+    if (isSaveDialogAvailable()) return createDocumentAsync(fileName);
+
+    // Expo Go has no SaveDocument module: fall back to the folder picker, which Android 11+ does
+    // not allow for Download and the storage root ("Can't use this folder").
     let directory;
     try {
         directory = await Directory.pickDirectoryAsync();
-    } catch (error) {
-        throw new Error('Permission denied to save file.', { cause: error });
+    } catch {
+        return null; // cancelled
     }
-    return directory.createFile(fileName, mimeType);
+    // octet-stream keeps the name as given; a concrete type can make providers append an extension.
+    const file = directory.createFile(fileName, 'application/octet-stream');
+    return { uri: file.uri, name: fileName };
 };
 
-// Both save functions encode first: if the encoding cannot store the text (UnencodableTextError),
-// nothing has been written or asked yet.
-export const saveFileContent = async (uri, content, mimeType = 'text/plain', fileName = 'edited_file.txt', encoding = 'utf-8') => {
+// Both save functions resolve { uri, name } of the written file, or null when the user cancelled
+// the save dialog (nothing was written). They encode first: if the encoding cannot store the text
+// (UnencodableTextError), nothing has been written or asked yet.
+export const saveFileContent = async (uri, content, fileName = 'edited_file.txt', encoding = 'utf-8') => {
     try {
         const bytes = encodeText(content, encoding);
         try {
             await writeBytes(uri, bytes);
-            return true;
+            return { uri, name: fileName };
         } catch (directWriteError) {
             // No write access to the original (e.g. the provider is read-only): save a copy instead.
             console.log('Direct write failed, saving a copy:', directWriteError);
-            const newFile = await createFileInPickedFolder(fileName || 'edited_file.txt', mimeType || 'text/plain');
-            await writeBytes(newFile.uri, bytes);
-            return newFile.uri;
+            const copy = await createFileForSaving(fileName || 'edited_file.txt');
+            if (copy) await writeBytes(copy.uri, bytes);
+            return copy;
         }
     } catch (error) {
         console.error('Error saving file:', error);
@@ -148,12 +157,12 @@ export const saveFileContent = async (uri, content, mimeType = 'text/plain', fil
     }
 };
 
-export const saveNewFileContent = async (content, fileName = 'Untitled.txt', mimeType = 'text/plain', encoding = 'utf-8') => {
+export const saveNewFileContent = async (content, fileName = 'Untitled.txt', encoding = 'utf-8') => {
     try {
         const bytes = encodeText(content, encoding);
-        const newFile = await createFileInPickedFolder(fileName, mimeType);
-        await writeBytes(newFile.uri, bytes);
-        return newFile.uri;
+        const newFile = await createFileForSaving(fileName);
+        if (newFile) await writeBytes(newFile.uri, bytes);
+        return newFile;
     } catch (error) {
         console.error('Error saving new file:', error);
         throw error;

@@ -1,6 +1,8 @@
 import * as DocumentPicker from 'expo-document-picker';
 import { Directory, File } from 'expo-file-system';
 
+import { createDocumentAsync, isSaveDialogAvailable } from '../modules/save-document';
+
 import {
     getPendingFile, loadFile, pickFileAndRead, readFileFromUri, saveFileContent, saveNewFileContent,
 } from '../src/storage';
@@ -17,10 +19,13 @@ jest.mock('expo-file-system', () => ({
     Directory: { pickDirectoryAsync: jest.fn() },
 }));
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }));
+jest.mock('../modules/save-document', () => ({ createDocumentAsync: jest.fn(), isSaveDialogAvailable: jest.fn() }));
 
 const MockFile = File as unknown as jest.Mock;
 const pickDirectory = Directory.pickDirectoryAsync as jest.Mock;
 const picker = DocumentPicker as jest.Mocked<typeof DocumentPicker>;
+const saveDialog = createDocumentAsync as jest.Mock;
+const hasSaveDialog = isSaveDialogAvailable as jest.Mock;
 
 function fakeFile(uri: string) {
     return {
@@ -44,7 +49,19 @@ function fakeFile(uri: string) {
 const utf8 = (text: string) => new TextEncoder().encode(text);
 const textOf = (uri: string) => new TextDecoder().decode(files[uri]);
 
+// The system "Save as" dialog: the user saves the file as savedName in dirUri.
+function saveAs(dirUri: string, savedName?: string) {
+    saveDialog.mockImplementation(async (fileName: string) => {
+        const name = savedName ?? fileName;
+        const uri = `${dirUri}/${name}`;
+        files[uri] = new Uint8Array();
+        return { uri, name };
+    });
+}
+
+// Expo Go, without the SaveDocument module: the folder picker.
 function pickFolder(dirUri: string) {
+    hasSaveDialog.mockReturnValue(false);
     const createFile = jest.fn((name: string) => {
         const uri = `${dirUri}/${name}`;
         files[uri] = new Uint8Array();
@@ -60,6 +77,7 @@ beforeEach(() => {
     readOnly = new Set();
     openModes = [];
     MockFile.mockImplementation((uri: string) => fakeFile(uri));
+    hasSaveDialog.mockReturnValue(true);
     getPendingFile(); // clear state left over from other tests
     // storage.js logs every failure; keep the test output readable.
     jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -151,10 +169,10 @@ describe('saveFileContent', () => {
     it('overwrites the original file in truncate mode', async () => {
         const uri = 'content://com.android.providers.downloads.documents/document/7';
         files[uri] = utf8('a much longer old content');
-        await expect(saveFileContent(uri, '{}', 'application/json', 'a.json')).resolves.toBe(true);
+        await expect(saveFileContent(uri, '{}', 'a.json')).resolves.toEqual({ uri, name: 'a.json' });
         expect(textOf(uri)).toBe('{}');
         expect(openModes).toEqual(['wt']); // plain "w" leaves old bytes behind on some providers
-        expect(pickDirectory).not.toHaveBeenCalled();
+        expect(saveDialog).not.toHaveBeenCalled();
     });
 
     it('writes UTF-8 by default', async () => {
@@ -167,46 +185,72 @@ describe('saveFileContent', () => {
         const original = new Uint8Array([0x47, 0x72, 0xFC, 0xDF, 0x65, 0x0D, 0x0A, 0x80, 0x81]);
         files['content://x/old.txt'] = original;
         const { text, encoding } = await loadFile('content://x/old.txt');
-        await saveFileContent('content://x/old.txt', text, 'text/plain', 'old.txt', encoding);
+        await saveFileContent('content://x/old.txt', text, 'old.txt', encoding);
         expect([...files['content://x/old.txt']]).toEqual([...original]);
     });
 
     it('does not touch the file when the encoding cannot store the text', async () => {
         files['content://x/old.txt'] = new Uint8Array([0x61]);
-        await expect(saveFileContent('content://x/old.txt', 'a→', 'text/plain', 'old.txt', 'windows-1252'))
+        await expect(saveFileContent('content://x/old.txt', 'a→', 'old.txt', 'windows-1252'))
             .rejects.toBeInstanceOf(UnencodableTextError);
         expect([...files['content://x/old.txt']]).toEqual([0x61]);
         expect(openModes).toEqual([]);
-        expect(pickDirectory).not.toHaveBeenCalled();
+        expect(saveDialog).not.toHaveBeenCalled();
     });
 
-    it('saves a copy with the original name when the direct write fails', async () => {
+    it('saves a copy via the save dialog when the direct write fails', async () => {
         readOnly.add('content://x/a.json');
-        const createFile = pickFolder('content://dir');
+        saveAs('content://dir');
 
-        await expect(saveFileContent('content://x/a.json', '{}', 'application/json', 'a.json')).resolves.toBe('content://dir/a.json');
-        expect(createFile).toHaveBeenCalledWith('a.json', 'application/json');
+        await expect(saveFileContent('content://x/a.json', '{}', 'a.json'))
+            .resolves.toEqual({ uri: 'content://dir/a.json', name: 'a.json' });
+        expect(saveDialog).toHaveBeenCalledWith('a.json');
         expect(textOf('content://dir/a.json')).toBe('{}');
     });
 
-    it('fails when the user does not pick a folder', async () => {
+    it('resolves null when the user cancels the save dialog', async () => {
         readOnly.add('content://x/a.txt');
-        pickDirectory.mockRejectedValue(new Error('The file picker was cancelled by the user'));
-        await expect(saveFileContent('content://x/a.txt', 'x')).rejects.toThrow('Permission denied');
+        saveDialog.mockResolvedValue(null);
+        await expect(saveFileContent('content://x/a.txt', 'x')).resolves.toBeNull();
     });
 });
 
 describe('saveNewFileContent', () => {
-    it('creates the file in the chosen folder', async () => {
-        const createFile = pickFolder('content://dir');
+    it('creates the file via the save dialog, which can save anywhere (also in Download)', async () => {
+        saveAs('content://com.android.providers.downloads.documents/tree/downloads');
 
-        await expect(saveNewFileContent('text')).resolves.toBe('content://dir/Untitled.txt');
-        expect(createFile).toHaveBeenCalledWith('Untitled.txt', 'text/plain');
-        expect(textOf('content://dir/Untitled.txt')).toBe('text');
+        await expect(saveNewFileContent('text')).resolves.toEqual({
+            uri: 'content://com.android.providers.downloads.documents/tree/downloads/Untitled.txt',
+            name: 'Untitled.txt',
+        });
+        expect(saveDialog).toHaveBeenCalledWith('Untitled.txt');
+        expect(textOf('content://com.android.providers.downloads.documents/tree/downloads/Untitled.txt')).toBe('text');
+        expect(pickDirectory).not.toHaveBeenCalled();
     });
 
-    it('fails when the user does not pick a folder', async () => {
+    it('returns the name the user gave the file in the dialog', async () => {
+        saveAs('content://dir', 'script.py');
+        await expect(saveNewFileContent('print(1)')).resolves.toEqual({ uri: 'content://dir/script.py', name: 'script.py' });
+        expect(textOf('content://dir/script.py')).toBe('print(1)');
+    });
+
+    it('resolves null and writes nothing when the user cancels the save dialog', async () => {
+        saveDialog.mockResolvedValue(null);
+        await expect(saveNewFileContent('text')).resolves.toBeNull();
+        expect(openModes).toEqual([]);
+    });
+
+    it('falls back to the folder picker without the save dialog (Expo Go)', async () => {
+        const createFile = pickFolder('content://dir');
+        await expect(saveNewFileContent('text')).resolves.toEqual({ uri: 'content://dir/Untitled.txt', name: 'Untitled.txt' });
+        expect(createFile).toHaveBeenCalledWith('Untitled.txt', 'application/octet-stream');
+        expect(textOf('content://dir/Untitled.txt')).toBe('text');
+        expect(saveDialog).not.toHaveBeenCalled();
+    });
+
+    it('resolves null when no folder is picked in the fallback', async () => {
+        hasSaveDialog.mockReturnValue(false);
         pickDirectory.mockRejectedValue(new Error('The file picker was cancelled by the user'));
-        await expect(saveNewFileContent('text')).rejects.toThrow('Permission denied');
+        await expect(saveNewFileContent('text')).resolves.toBeNull();
     });
 });
